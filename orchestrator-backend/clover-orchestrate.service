@@ -1,0 +1,12 @@
+[Unit]
+Description=Clover Multi-Agent Orchestration Daemon
+After=default.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/clover orch daemon run
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=default.target

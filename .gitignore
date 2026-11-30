@@ -1,0 +1,32 @@
+# Build outputs & portable packages
+dist-windows/
+*.zip
+Granite-Setup.exe
+cc-switch/dist/
+cc-switch/node_modules/
+cc-switch/src-tauri/target/
+cc-switch.git.bak/
+installer-win/
+clover-leaf/
+firefox-mcp/
+leaf-fork/
+rea/
+docs/
+**/__pycache__/
+*.pyc
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# Secrets & local keys (NEVER commit)
+*.key
+.env
+.env.local
+
+# Godot cache (if a Godot project lives here)
+.godot/
+.mono/
+export_presets.cfg
