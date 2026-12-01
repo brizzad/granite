@@ -1163,6 +1163,7 @@
     },
     "saveFailedGeneric": "Save failed, please try again",
     "sections": {
+      "aiSetup": "AI Setup",
       "general": "General",
       "appConfig": "App config",
       "routing": "Local routing",

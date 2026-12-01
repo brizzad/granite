@@ -16,6 +16,7 @@ import {
   Loader2,
   Route,
   SlidersHorizontal,
+  Sparkles,
 } from "lucide-react";
 import { toast } from "@/lib/toast";
 import { useTranslation } from "react-i18next";
@@ -43,6 +44,7 @@ import { IpDiagnostics } from "@/components/settings/IpDiagnostics";
 import { LogConfigPanel } from "@/components/settings/LogConfigPanel";
 import { GeneralSection } from "@/components/settings/sections/GeneralSection";
 import { AppConfigSection } from "@/components/settings/sections/AppConfigSection";
+import { AiSetupSection } from "@/components/settings/sections/AiSetupSection";
 import {
   SettingsBlock,
   SettingsBody,
@@ -58,6 +60,7 @@ const SECTION_ICON: Record<
   SettingsSection,
   ComponentType<{ className?: string; strokeWidth?: number | string }>
 > = {
+  aiSetup: Sparkles,
   general: SlidersHorizontal,
   appConfig: Folder,
   routing: Route,
@@ -367,6 +370,9 @@ export function SettingsPage({
     (initialAppConfigDir?.trim() || undefined);
 
   const renderSection = () => {
+    if (section === "aiSetup") {
+      return <AiSetupSection />;
+    }
     if (!settings) return null;
     switch (section) {
       case "general":

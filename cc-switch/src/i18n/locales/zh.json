@@ -1163,6 +1163,7 @@
     },
     "saveFailedGeneric": "保存失败，请重试",
     "sections": {
+      "aiSetup": "AI 设置",
       "general": "通用",
       "appConfig": "应用配置",
       "routing": "本地路由",

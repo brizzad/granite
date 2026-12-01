@@ -106,12 +106,16 @@ def normalize_config(raw: dict[str, Any] | None) -> dict[str, Any]:
             prio.append(cand)
     merged["priority"] = prio or [{"agent": a, "model": None} for a in ORCH_AGENTS]
 
-    pool = []
-    for item in merged.get("worker_pool") or ORCH_AGENTS:
-        a = str(item).strip().lower()
-        if a in ORCH_AGENTS and a not in pool:
-            pool.append(a)
-    merged["worker_pool"] = pool or list(ORCH_AGENTS)
+    raw_pool = merged.get("worker_pool")
+    if raw_pool is None:
+        merged["worker_pool"] = list(ORCH_AGENTS)
+    else:
+        pool = []
+        for item in raw_pool:
+            a = str(item).strip().lower()
+            if a in ORCH_AGENTS and a not in pool:
+                pool.append(a)
+        merged["worker_pool"] = pool
 
     if merged["autonomy"] not in AUTONOMY_MODES:
         raise ValueError(f"autonomy must be one of: {', '.join(AUTONOMY_MODES)}")

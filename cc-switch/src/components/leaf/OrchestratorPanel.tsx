@@ -14,7 +14,6 @@ import {
   Gamepad2,
   GitMerge,
   KeyRound,
-  Leaf,
   Loader2,
   MessageSquare,
   Mic,
@@ -31,12 +30,12 @@ import {
   XCircle,
 } from "lucide-react";
 import {
-  GRANITE_GAME_ORCH_MODEL,
   GRANITE_STACK_PRESETS,
   applyGranitePreset,
   setupGodotGameTeam,
   type GraniteStackPreset,
 } from "@/config/granitePresets";
+import { AiTeamBoard } from "@/components/settings/sections/AiSetupSection";
 import { mcpApi } from "@/lib/api/mcp";
 import { githubTeamApi } from "@/lib/api/githubTeam";
 import { skillsApi } from "@/lib/api/skills";
@@ -410,7 +409,7 @@ export function OrchestratorPanel({
     setNpPermissions(config?.permissions ?? "workspace-edit");
     setNpGoal("");
     setNpTitle("");
-    setNpLeader(GRANITE_GAME_ORCH_MODEL);
+    setNpLeader("");
     setNpConcurrency("");
     setNpTestCmd("");
     setNewProjectOpen(true);
@@ -426,7 +425,7 @@ export function OrchestratorPanel({
         nvidiaApiKey: nvidiaKey,
         includeBlender,
       });
-      await Promise.all([loadWorkspaceInventory(), refresh()]);
+      await Promise.all([loadEcosystem(), refresh()]);
       if (res.errors.length > 0) {
         toast.warning(
           `Setup finished with ${res.errors.length} warning(s): ${res.errors[0]}`,
@@ -852,6 +851,28 @@ export function OrchestratorPanel({
                     {project.error}
                   </div>
                 )}
+
+                {(() => {
+                  const directAnswers = (status?.messages ?? []).filter(
+                    (m) => m.msg_type === "answer",
+                  );
+                  if (directAnswers.length === 0) return null;
+                  const latest = directAnswers[directAnswers.length - 1];
+                  return (
+                    <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/[0.06] p-3.5 space-y-1.5">
+                      <div className="flex items-center gap-1.5 text-xs font-semibold text-emerald-600 dark:text-emerald-400">
+                        <Crown className="h-3.5 w-3.5" />
+                        <span>
+                          Leader Direct Answer ({project.leader_agent}) — no
+                          workers needed
+                        </span>
+                      </div>
+                      <p className="whitespace-pre-wrap text-sm text-fg-1">
+                        {latest.body}
+                      </p>
+                    </div>
+                  );
+                })()}
 
                 {/* Action Toolbar (every Leaf project action) */}
                 <div className="flex flex-wrap gap-2 pt-2 border-t border-border">
@@ -1524,6 +1545,21 @@ export function OrchestratorPanel({
               )}
             </div>
 
+            {/* Drag-and-Drop Leaders & Workers Board */}
+            <div className="rounded-xl border border-border bg-surface p-5">
+              <AiTeamBoard
+                repo={cfgRepo}
+                onConfigSaved={(saved) => {
+                  setConfig(saved);
+                  setCfgPriority(saved.priority.map(candidateLabel).join(", "));
+                  setCfgWorkerPool((saved.worker_pool ?? []).join(", "));
+                  setCfgConcurrency(String(saved.max_concurrency ?? 3));
+                  setCfgAutoIntegrate(Boolean(saved.auto_integrate));
+                  setCfgRestoreLeader(Boolean(saved.restore_original_leader));
+                }}
+              />
+            </div>
+
             {/* Orchestrator Settings Card */}
             <div className="rounded-xl border border-border bg-surface p-5 space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1726,7 +1762,7 @@ export function OrchestratorPanel({
           <DialogHeader>
             <DialogTitle>New Orchestrator Project</DialogTitle>
             <DialogDescription>
-              Describe what the agents should build or change. The leader plans it and hands tasks to workers in isolated Git worktrees.
+              Ask a question or describe what to build. Simple questions and small edits are handled directly by your Leader; big tasks automatically delegate to your Workers in isolated Git worktrees.
             </DialogDescription>
           </DialogHeader>
 

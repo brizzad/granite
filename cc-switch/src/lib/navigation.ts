@@ -33,6 +33,7 @@ export type GlobalPage =
 export type View = AppPage | GlobalPage | "settings";
 
 export type SettingsSection =
+  | "aiSetup"
   | "general"
   | "appConfig"
   | "routing"
@@ -41,6 +42,7 @@ export type SettingsSection =
   | "about";
 
 export const SETTINGS_SECTIONS: SettingsSection[] = [
+  "aiSetup",
   "general",
   "appConfig",
   "routing",

@@ -138,11 +138,22 @@ def ensure_daemon(wait_sec: float = 8.0) -> bool:
 
 # --------------------------------------------------------------------------- prompts
 def _leader_plan_prompt(proj: dict[str, Any], pool: list[str], repo_files_hint: str) -> str:
-    return f"""You are the active LEAD AI agent ({proj['leader_agent']}) for Clover OS multi-agent orchestration.
+    workers_line = (
+        ", ".join(pool)
+        if pool
+        else "(none configured — solo leader mode, set worker_tasks to [])"
+    )
+    delegation_rule = (
+        f"   - **Big / multi-part task** (multiple independent files, features, or subsystems that genuinely benefit from parallel work): "
+        f"claim a substantial coding slice for yourself (`leader_task`) AND delegate disjoint `worker_tasks` to available workers ({', '.join(pool)}), with explicit non-overlapping `owned_paths` and `depends_on`."
+        if pool
+        else "   - No workers are configured in the worker pool, so handle all coding tasks yourself with `leader_task` and `\"worker_tasks\": []`."
+    )
+    return f"""You are the active LEAD AI agent ({proj['leader_agent']}) for Granite / Clover multi-agent orchestration.
 Project ID: {proj['id']}
 Title: {proj['title']}
 Repository: {proj['repo_path']} (base commit: {proj['base_commit'][:10]}, integration branch: {proj['integration_branch']})
-Available worker agents: {', '.join(pool)}
+Available worker agents: {workers_line}
 Permissions mode: {proj['permissions']}
 
 GOAL:
@@ -153,32 +164,36 @@ TOP-LEVEL REPO FILES:
 
 INSTRUCTIONS:
 1. Analyze the goal and codebase concisely.
-2. You MUST be an active coding leader: claim a substantial coding slice for yourself (`leader_task`) AND break remaining parallel work into disjoint `worker_tasks` assigned to available agents (`{', '.join(pool)}`).
-3. Give each task explicit `owned_paths` globs/directories so parallel workers do not collide on the same files, and specify `depends_on` task keys if one task requires another's output.
-4. Submit your plan immediately using the `clover-orch` MCP tool `orch_submit_plan` OR by emitting a single `<clover-plan>` JSON block formatted like:
+2. Decide the right execution mode based on task size — ONLY delegate to workers for genuinely BIG tasks:
+   - **Simple question / explanation / read-only lookup** (no code edits needed): answer it directly right now! Emit `"mode": "direct_answer"` and `"direct_answer": "..."` with NO tasks and NO workers.
+   - **Simple or small coding task** (quick fix, typo, small tweak, single-file edit, or straightforward feature): do it yourself! Emit `"mode": "solo"`, a single `leader_task`, and `"worker_tasks": []`. Do NOT wake up workers for simple tasks.
+{delegation_rule}
+3. Submit your response immediately using the `clover-orch` MCP tool `orch_submit_plan` OR by emitting a single `<clover-plan>` JSON block formatted like ONE of:
+
+For a simple question (no code changes):
 <clover-plan>
 {{
-  "context_summary": "Brief shared architecture & interface contract for all agents",
+  "mode": "direct_answer",
+  "direct_answer": "Clear, complete answer to the user's question.",
+  "context_summary": "Answered directly by leader."
+}}
+</clover-plan>
+
+For a simple coding task (leader does it solo) OR a big multi-part task (leader + workers):
+<clover-plan>
+{{
+  "mode": "solo",
+  "context_summary": "Brief shared architecture & interface contract",
   "leader_task": {{
-    "title": "Substantial core implementation slice handled by leader",
+    "title": "Implementation handled by leader",
     "description": "Exact requirements, files to modify, verification steps",
     "owned_paths": ["path/or/glob/**"],
     "estimated_sec": 120
   }},
-  "worker_tasks": [
-    {{
-      "key": "w1",
-      "title": "Distinct parallel subtask",
-      "description": "Exact requirements, interfaces, verification steps",
-      "agent": "codex",
-      "depends_on": [],
-      "owned_paths": ["other/path/**"],
-      "priority": 40,
-      "estimated_sec": 120
-    }}
-  ]
+  "worker_tasks": []
 }}
 </clover-plan>
+(For a big task, set `"mode": "delegate"` and add disjoint objects to `"worker_tasks"` with `key`, `title`, `description`, `agent`, `depends_on`, `owned_paths`, `priority`, `estimated_sec`.)
 Do NOT make destructive repo changes during planning; coding happens inside each task's isolated worktree once scheduled.
 """
 
@@ -396,8 +411,38 @@ class OrchestrationDaemon:
         return self.store.get_project(pid)  # type: ignore[return-value]
 
     def _apply_plan(self, proj: dict[str, Any], plan: dict[str, Any]) -> list[dict[str, Any]]:
+        pid = proj["id"]
+        # Direct answer fast-path: simple questions or read-only lookups answered immediately by leader
+        mode = str(plan.get("mode") or "").strip().lower()
+        direct_answer = str(plan.get("direct_answer") or "").strip()
+        if mode == "direct_answer" or (
+            direct_answer and not plan.get("leader_task") and not plan.get("worker_tasks")
+        ):
+            answer = direct_answer or str(plan.get("context_summary") or "").strip()
+            if not answer:
+                raise ValueError("direct_answer plan must include a non-empty direct_answer")
+            now = ostore.now_ts()
+            self.store.post_message(
+                project_id=pid,
+                from_actor=f"leader:{proj['leader_agent']}",
+                to_actor="user",
+                msg_type="answer",
+                body=answer,
+            )
+            self.store.update_project(
+                pid,
+                context_summary=answer[:2000],
+                status="completed",
+                started_at=proj.get("started_at") or now,
+                completed_at=now,
+                error=None,
+            )
+            self.store.record_event(pid, "direct_answer", "leader answered directly without spawning workers")
+            self.notify_wakeup()
+            return []
+
         # Validate the whole symbolic graph before creating any task/worktree.
-        existing = self.store.list_tasks(proj["id"])
+        existing = self.store.list_tasks(pid)
         graph = {t["id"]: t["depends_on"] for t in existing}
         raw_workers = plan.get("worker_tasks") or []
         if not isinstance(raw_workers, list):
@@ -424,7 +469,6 @@ class OrchestrationDaemon:
         ostore.validate_dependencies(graph)
         if not existing and not isinstance(lt, dict):
             raise ValueError("initial plan must include an active leader_task")
-        pid = proj["id"]
         created: list[dict[str, Any]] = []
         ctx = str(plan.get("context_summary") or "").strip()
         if ctx:
@@ -491,7 +535,12 @@ class OrchestrationDaemon:
             )
             created.append(t)
 
-        self.store.record_event(pid, "plan_applied", f"created {len(created)} tasks (active leader + workers)")
+        plan_note = (
+            "created 1 solo leader task (no workers needed)"
+            if len(worker_specs) == 0
+            else f"created {len(created)} tasks (active leader + {len(worker_specs)} workers)"
+        )
+        self.store.record_event(pid, "plan_applied", plan_note)
         if lt and proj.get("leader_slice_task_id") is None and created:
             self.store.update_task(created[0]["id"], depends_on=[key_to_id.get(str(d), str(d)) for d in lt.get("depends_on", [])])
         if created and proj["status"] == "waiting":
@@ -953,7 +1002,10 @@ class OrchestrationDaemon:
         try:
             repo_entries = sorted(p.name for p in Path(proj["repo_path"]).iterdir() if p.name != ".git")[:60]
             cfg = proj.get("config") or ostore.load_config(proj["repo_path"])
-            pool = [a for a in cfg.get("worker_pool", ostore.ORCH_AGENTS) if adapters.is_agent_installed(a)] or [proj["leader_agent"]]
+            configured_pool = cfg.get("worker_pool")
+            if configured_pool is None:
+                configured_pool = list(ostore.ORCH_AGENTS)
+            pool = [a for a in configured_pool if adapters.is_agent_installed(a)]
             prompt = _leader_plan_prompt(proj, pool, ", ".join(repo_entries))
             orch_env = {
                 "XDG_STATE_HOME": str(c.XDG_STATE),
@@ -990,10 +1042,11 @@ class OrchestrationDaemon:
                     )
                     return
 
-                # Check if leader submitted tasks via MCP already OR emitted `<clover-plan>` block
+                # Check if leader already completed directly or submitted tasks via MCP, OR emitted `<clover-plan>` block
+                refreshed_proj = self.store.get_project(pid)
                 cur_tasks = self.store.list_tasks(pid)
                 actions = []
-                if not cur_tasks:
+                if not cur_tasks and (not refreshed_proj or refreshed_proj["status"] != "completed"):
                     plan, actions = adapters.extract_structured_blocks(parsed["text"] or out_s)
                     if plan:
                         self._apply_plan(proj, plan)
@@ -1010,7 +1063,9 @@ class OrchestrationDaemon:
                         })
                     for act in actions:
                         self._apply_action(pid, "leader", act)
-                self.store.update_project(pid, status="running", started_at=proj.get("started_at") or ostore.now_ts())
+                final_proj = self.store.get_project(pid)
+                if final_proj and final_proj["status"] == "pending":
+                    self.store.update_project(pid, status="running", started_at=final_proj.get("started_at") or ostore.now_ts())
         finally:
             with self._lock:
                 self._leader_turns.discard(pid)
@@ -1916,8 +1971,12 @@ def cli(a) -> int:
                 upd: dict[str, Any] = {}
                 if pa.priority:
                     upd["priority"] = [ostore.parse_candidate(x.strip()) for x in pa.priority.split(",") if x.strip()]
-                if pa.worker_pool:
-                    upd["worker_pool"] = [x.strip().lower() for x in pa.worker_pool.split(",") if x.strip()]
+                if pa.worker_pool is not None:
+                    raw_wp = pa.worker_pool.strip()
+                    if raw_wp.lower() in ("", "none"):
+                        upd["worker_pool"] = []
+                    else:
+                        upd["worker_pool"] = [x.strip().lower() for x in raw_wp.split(",") if x.strip()]
                 if pa.autonomy:
                     upd["autonomy"] = pa.autonomy
                 if pa.permissions:

@@ -19,7 +19,6 @@ import {
   Sparkles,
 } from "lucide-react";
 import {
-  GRANITE_GAME_ORCH_MODEL,
   GRANITE_STACK_PRESETS,
   applyGranitePreset,
   setupGodotGameTeam,
@@ -203,7 +202,9 @@ export function ProjectsPanel({ onNavigate }: ProjectsPanelProps) {
       updateProjectPath(proj.id, target);
       const preset = GRANITE_STACK_PRESETS[0];
       if (preset) {
-        await applyGranitePreset(preset).catch(() => undefined);
+        await applyGranitePreset(preset, { skipOrchConfig: true }).catch(
+          () => undefined,
+        );
       }
       toast.success(`${proj.name} is cloned and ready to vibecode!`);
       await loadContext({ ...proj, localPath: target });
@@ -252,7 +253,9 @@ export function ProjectsPanel({ onNavigate }: ProjectsPanelProps) {
       // Ensure Godot MCPs & OpenCode config are applied
       const preset = GRANITE_STACK_PRESETS[0];
       if (preset) {
-        await applyGranitePreset(preset).catch(() => undefined);
+        await applyGranitePreset(preset, { skipOrchConfig: true }).catch(
+          () => undefined,
+        );
       }
 
       // Build context-rich prompt with Admin Game Idea, AI File Scope, and Live AI Group Chat
@@ -290,7 +293,6 @@ export function ProjectsPanel({ onNavigate }: ProjectsPanelProps) {
       const created = await leafOrchApi.start({
         repo: selected.localPath.trim(),
         goal: parts.join("\n\n---\n"),
-        leader: GRANITE_GAME_ORCH_MODEL,
         autonomy: "semi",
         permissions: "workspace-edit",
         allowDirty: true,

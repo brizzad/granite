@@ -5,9 +5,11 @@ import json
 import os
 import re
 import shlex
+import sqlite3
 import subprocess
 import sys
 import tempfile
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -245,6 +247,17 @@ def build_invocation(
             },
         }
         env["OPENCODE_CONFIG_CONTENT"] = json.dumps(oc_override)
+        # Use a dedicated orchestrator OpenCode DB and auto-heal any broken DB lacking a session table
+        if not env.get("OPENCODE_DB"):
+            orch_oc_dir = c.XDG_STATE / "clover" / "orchestrate"
+            try:
+                orch_oc_dir.mkdir(parents=True, exist_ok=True)
+            except OSError:
+                pass
+            env["OPENCODE_DB"] = str(orch_oc_dir / "opencode-orch.db")
+        _ensure_healthy_opencode_db(Path(env["OPENCODE_DB"]))
+        for candidate_db in _default_opencode_db_candidates(env):
+            _ensure_healthy_opencode_db(candidate_db)
         if len(prompt) <= 5000:
             args.append(prompt)
             stdin_payload = None
@@ -256,6 +269,69 @@ def build_invocation(
         )
 
     raise ValueError(f"unsupported orchestration agent: {agent}")
+
+
+def _ensure_healthy_opencode_db(db_path: Path) -> bool:
+    """Repair an OpenCode SQLite DB that would crash with 'Database is not empty and has no session table'.
+
+    Leaves healthy databases (containing a `session` or `session_v2` table, or completely empty) untouched.
+    Returns True if a broken/corrupt database was quarantined and reset.
+    """
+    try:
+        if not db_path.exists() or db_path.stat().st_size == 0:
+            return False
+    except OSError:
+        return False
+
+    broken = False
+    try:
+        con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=2.0)
+        try:
+            rows = con.execute(
+                "SELECT name FROM sqlite_master "
+                "WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND substr(name, 1, 1) <> '_'"
+            ).fetchall()
+            names = {r[0] for r in rows}
+            if names and "session" not in names and "session_v2" not in names:
+                broken = True
+        finally:
+            con.close()
+    except sqlite3.DatabaseError:
+        broken = True
+    except Exception:
+        return False
+
+    if not broken:
+        return False
+
+    backup = db_path.with_name(f"{db_path.name}.broken-{int(time.time())}")
+    try:
+        db_path.replace(backup)
+    except OSError:
+        try:
+            db_path.unlink(missing_ok=True)
+        except OSError:
+            return False
+    for suffix in ("-wal", "-shm"):
+        try:
+            Path(f"{db_path}{suffix}").unlink(missing_ok=True)
+        except OSError:
+            pass
+    return True
+
+
+def _default_opencode_db_candidates(env: dict[str, str]) -> list[Path]:
+    """Return candidate paths where OpenCode CLI may open opencode.db on Linux/macOS/Windows."""
+    out: list[Path] = []
+    xdg_data = env.get("XDG_DATA_HOME")
+    if xdg_data:
+        out.append(Path(xdg_data) / "opencode" / "opencode.db")
+    home = Path.home()
+    out.append(home / ".local" / "share" / "opencode" / "opencode.db")
+    local_app = env.get("LOCALAPPDATA")
+    if local_app:
+        out.append(Path(local_app) / "opencode" / "opencode.db")
+    return out
 
 
 def parse_stream_line(agent: str, line: str) -> dict[str, Any]:
@@ -441,7 +517,8 @@ def classify_failure(agent: str, returncode: int, stdout: str, stderr: str, defa
             "retry_after_sec": default_cooldown,
             "summary": f"{agent} authentication/credential failure",
         }
-    snippet = c.redact_secrets((stderr or stdout or f"exit code {returncode}").strip()[-500:])
+    raw_snippet = re.sub(r"\x1b\[[0-9;]*m", "", (stderr or stdout or f"exit code {returncode}")).strip()
+    snippet = c.redact_secrets(raw_snippet[-500:])
     return {"kind": "error", "retry_after_sec": 0, "summary": snippet}
 
 

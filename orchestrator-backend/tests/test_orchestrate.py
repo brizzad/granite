@@ -431,6 +431,91 @@ class TestDaemonOrchestrationLifecycle(unittest.TestCase):
                     orch.rpc_call("stop_daemon")
                     th.join(timeout=3.0)
 
+    def test_direct_answer_and_solo_leader_without_workers(self):
+        # Empty worker_pool should be preserved explicitly (solo leader mode)
+        cfg_solo = ostore.normalize_config({"worker_pool": []})
+        self.assertEqual(cfg_solo["worker_pool"], [])
+        cfg_default = ostore.normalize_config({})
+        self.assertEqual(cfg_default["worker_pool"], list(ostore.ORCH_AGENTS))
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            repo = root / "repo"
+            repo.mkdir()
+            _init_git_repo(repo)
+            with mock.patch.multiple(c, XDG_STATE=root / "state", XDG_CONFIG=root / "cfg", USER_CFG=root / "cfg/clover"), \
+                 mock.patch.object(adapters, "is_agent_installed", return_value=True):
+                st = ostore.OrchStore(root / "state/clover/orchestrate/orch.db")
+                daemon = orch.OrchestrationDaemon(st)
+
+                # 1. Direct answer for a simple question: completes immediately with 0 tasks/workers
+                proj_q = daemon.start_project(
+                    goal="What does this repository contain?",
+                    repo_path=repo,
+                    leader="opencode",
+                )
+                def _direct_answer_runner(spec, log_path, timeout_sec=60, task_id=None, project_id=None):
+                    return 0, (
+                        '<clover-plan>{"mode": "direct_answer", '
+                        '"direct_answer": "It contains a minimal demo README.", '
+                        '"context_summary": "Answered directly."}</clover-plan>'
+                    ), ""
+
+                daemon._runner_fn = _direct_answer_runner
+                daemon._run_leader_plan_turn(st.get_project(proj_q["id"]))
+                done_q = st.get_project(proj_q["id"])
+                self.assertEqual(done_q["status"], "completed")
+                self.assertEqual(st.list_tasks(proj_q["id"]), [])
+                msgs = st.list_messages(proj_q["id"])
+                self.assertTrue(any(m["msg_type"] == "answer" and "minimal demo README" in m["body"] for m in msgs))
+
+                # 2. Simple coding task: solo leader_task with 0 worker_tasks
+                proj_s = daemon.start_project(
+                    goal="Fix a typo in README.md",
+                    repo_path=repo,
+                    leader="opencode",
+                )
+                def _solo_runner(spec, log_path, timeout_sec=60, task_id=None, project_id=None):
+                    return 0, (
+                        '<clover-plan>{"mode": "solo", "context_summary": "Small README tweak", '
+                        '"leader_task": {"title": "Fix typo", "description": "Fix typo in README.md", "owned_paths": ["README.md"]}, '
+                        '"worker_tasks": []}</clover-plan>'
+                    ), ""
+
+                daemon._runner_fn = _solo_runner
+                daemon._run_leader_plan_turn(st.get_project(proj_s["id"]))
+                tasks_s = st.list_tasks(proj_s["id"])
+                self.assertEqual(len(tasks_s), 1)
+                self.assertEqual(tasks_s[0]["role"], "leader_slice")
+                self.assertEqual(tasks_s[0]["assigned_agent"], "opencode")
+
+    def test_opencode_db_auto_heal_and_ansi_strip(self):
+        import sqlite3
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            # 1. Broken DB with non-empty table and no session/session_v2 table -> quarantined & reset
+            broken_db = root / "broken.db"
+            con = sqlite3.connect(broken_db)
+            con.execute("CREATE TABLE migration (id TEXT PRIMARY KEY)")
+            con.commit()
+            con.close()
+            self.assertTrue(adapters._ensure_healthy_opencode_db(broken_db))
+            self.assertFalse(broken_db.exists())
+            self.assertTrue(any(p.name.startswith("broken.db.broken-") for p in root.iterdir()))
+
+            # 2. Healthy DB with session_v2 table -> untouched
+            healthy_db = root / "healthy.db"
+            con2 = sqlite3.connect(healthy_db)
+            con2.execute("CREATE TABLE session_v2 (id TEXT PRIMARY KEY)")
+            con2.commit()
+            con2.close()
+            self.assertFalse(adapters._ensure_healthy_opencode_db(healthy_db))
+            self.assertTrue(healthy_db.exists())
+
+            # 3. ANSI codes stripped cleanly from error summaries
+            info = adapters.classify_failure("opencode", 1, "", "\x1b[91m\x1b[1mError: \x1b[0mUnexpected error")
+            self.assertEqual(info["summary"], "Error: Unexpected error")
+
 
 if __name__ == "__main__":
     unittest.main()

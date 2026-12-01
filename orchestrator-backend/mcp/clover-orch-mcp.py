@@ -117,14 +117,16 @@ def tool_status(a: dict) -> str:
 
 @srv.tool(
     "orch_submit_plan",
-    "Submit the leader decomposition plan (an active leader_task plus parallel worker_tasks with owned_paths).",
+    "Submit the leader plan: either a direct_answer for simple questions, a solo leader_task (empty worker_tasks) for small tasks, or leader_task + parallel worker_tasks for big tasks.",
     props={
         "project_id": {"type": "string"},
+        "mode": {"type": "string", "description": "direct_answer | solo | delegate"},
+        "direct_answer": {"type": "string", "description": "Direct answer when mode is direct_answer (no code changes or workers needed)"},
         "context_summary": {"type": "string", "description": "Shared architecture & contracts for all workers"},
         "leader_task": {"type": "object", "description": "Leader's own coding slice {title, description, owned_paths}"},
-        "worker_tasks": {"type": "array", "description": "List of worker subtasks {key, title, description, agent, depends_on, owned_paths}"},
+        "worker_tasks": {"type": "array", "description": "List of worker subtasks {key, title, description, agent, depends_on, owned_paths}; leave empty [] for simple tasks"},
     },
-    required=["context_summary", "leader_task", "worker_tasks"],
+    required=[],
 )
 def tool_submit_plan(a: dict) -> str:
     st = _store()

@@ -245,7 +245,7 @@ function App() {
   const [orchNewProjectNonce, setOrchNewProjectNonce] = useState(0);
   const [orchInitialGoal, setOrchInitialGoal] = useState("");
   const [settingsSection, setSettingsSection] =
-    useState<SettingsSection>("general");
+    useState<SettingsSection>("aiSetup");
   const [appConfigScrollTarget, setAppConfigScrollTarget] = useState<AppId>();
   // 进设置前停留的页面：设置目录里的「← 返回」回到这里
   const settingsReturnViewRef = useRef<View>("providers");
@@ -963,7 +963,7 @@ function App() {
   };
 
   const openSettings = (
-    section: SettingsSection = "general",
+    section: SettingsSection = "aiSetup",
     appConfigTarget?: AppId,
   ) => {
     if (managementBusyRef.current) return;
@@ -992,7 +992,7 @@ function App() {
 
   const openPage = (page: GlobalPage | "settings") => {
     if (page === "settings") {
-      openSettings("general");
+      openSettings("aiSetup");
       return;
     }
     if (managementBusyRef.current) return;
@@ -2085,7 +2085,7 @@ function App() {
 
       <GraniteCommandPalette
         onNavigate={(page) =>
-          page === "settings" ? openSettings("general") : setCurrentView(page)
+          page === "settings" ? openSettings("aiSetup") : setCurrentView(page)
         }
         onNewOrchProject={(initialGoal) => {
           setOrchInitialGoal(initialGoal ?? "");

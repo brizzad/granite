@@ -26,6 +26,7 @@ import {
   Server,
   Settings,
   SlidersHorizontal,
+  Sparkles,
 } from "lucide-react";
 import type { AppId } from "@/lib/api";
 import type { VisibleApps } from "@/types";
@@ -727,6 +728,7 @@ function NavItem({
 // ─── 设置目录 ──────────────────────────────────────────────────────────────
 
 const SETTINGS_ITEMS: { section: SettingsSection; icon: IconComponent }[] = [
+  { section: "aiSetup", icon: Sparkles },
   { section: "general", icon: SlidersHorizontal },
   { section: "appConfig", icon: Folder },
   { section: "routing", icon: Route },

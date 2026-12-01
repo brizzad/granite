@@ -113,6 +113,7 @@ const DEFAULT_APPS: McpApps = {
  */
 export async function applyGranitePreset(
   preset: GraniteStackPreset,
+  options?: { skipOrchConfig?: boolean },
 ): Promise<ApplyPresetResult> {
   const result: ApplyPresetResult = {
     mcpsInstalled: [],
@@ -186,7 +187,7 @@ export async function applyGranitePreset(
     }
   }
 
-  if (preset.orchConfig) {
+  if (preset.orchConfig && !options?.skipOrchConfig) {
     try {
       await leafOrchApi.setConfig(preset.orchConfig);
       result.orchUpdated = true;
@@ -259,7 +260,9 @@ export async function setupGodotGameTeam(options: {
   };
 
   try {
-    const existing = await providersApi.getAll("opencode").catch(() => ({}));
+    const existing: Record<string, Provider> = await providersApi
+      .getAll("opencode")
+      .catch(() => ({}));
     if (existing[GRANITE_NVIDIA_PROVIDER_ID]) {
       await providersApi.update(provider, "opencode", GRANITE_NVIDIA_PROVIDER_ID);
     } else {
