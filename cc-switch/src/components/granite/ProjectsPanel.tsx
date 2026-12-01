@@ -148,6 +148,16 @@ export function ProjectsPanel({ onNavigate }: ProjectsPanelProps) {
     void loadContext(selected);
   }, [selected, loadContext]);
 
+  useEffect(() => {
+    const onAuthChanged = () => {
+      setProjects(loadSavedProjects());
+      void loadContext(selected);
+    };
+    window.addEventListener("granite:github-auth-changed", onAuthChanged);
+    return () =>
+      window.removeEventListener("granite:github-auth-changed", onAuthChanged);
+  }, [selected, loadContext]);
+
   const updateProjectPath = (id: string, localPath: string) => {
     setProjects((prev) =>
       prev.map((p) => (p.id === id ? { ...p, localPath } : p)),

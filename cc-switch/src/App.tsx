@@ -113,6 +113,7 @@ import { GitWorkflowPanel } from "@/components/granite/GitWorkflowPanel";
 import { McpBrowserPanel } from "@/components/granite/McpBrowserPanel";
 import { ClaudeSkillBrowserPanel } from "@/components/granite/ClaudeSkillBrowserPanel";
 import { GraniteCommandPalette } from "@/components/granite/GraniteCommandPalette";
+import { GitHubSignInGate } from "@/components/granite/GitHubSignInGate";
 import { FirstRunNoticeDialog } from "@/components/FirstRunNoticeDialog";
 import { WhatsNewNotice } from "@/components/WhatsNewDialog";
 import { Badge } from "@/components/ui/badge";
@@ -2093,6 +2094,7 @@ function App() {
         }}
       />
       <DeepLinkImportDialog />
+      <GitHubSignInGate />
       <FirstRunNoticeDialog />
       <NewLayoutDialog />
       <WhatsNewNotice />

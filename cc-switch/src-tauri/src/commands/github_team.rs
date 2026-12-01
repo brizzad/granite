@@ -37,6 +37,9 @@ pub struct GithubAuthState {
     pub is_admin: bool,
     pub game_repo: String,
     pub accepted_invites: Vec<String>,
+    pub cli_signed_in: bool,
+    pub project_path: Option<String>,
+    pub project_status: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -221,6 +224,165 @@ async fn run_git_cmd(repo_path: Option<&str>, args: &[&str]) -> Result<(bool, St
     ))
 }
 
+async fn sign_in_gh_cli(token: &str, login: &str) -> bool {
+    use tokio::io::AsyncWriteExt;
+
+    // 1. Authenticate GitHub CLI (`gh`) if installed
+    let mut gh_ok = false;
+    let mut cmd = Command::new("gh");
+    cmd.args([
+        "auth",
+        "login",
+        "--hostname",
+        "github.com",
+        "--git-protocol",
+        "https",
+        "--with-token",
+    ])
+    .stdin(Stdio::piped())
+    .stdout(Stdio::null())
+    .stderr(Stdio::null());
+
+    #[cfg(target_os = "windows")]
+    cmd.creation_flags(0x0800_0000);
+
+    if let Ok(mut child) = cmd.spawn() {
+        if let Some(mut stdin) = child.stdin.take() {
+            let _ = stdin.write_all(format!("{token}\n").as_bytes()).await;
+            let _ = stdin.shutdown().await;
+        }
+        if let Ok(status) = child.wait().await {
+            gh_ok = status.success();
+        }
+    }
+
+    if gh_ok {
+        let mut setup = Command::new("gh");
+        setup
+            .args(["auth", "setup-git"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        #[cfg(target_os = "windows")]
+        setup.creation_flags(0x0800_0000);
+        let _ = setup.status().await;
+    }
+
+    // 2. Also seed Git's native credential helper (e.g. Windows Credential Manager)
+    let mut git_cred = Command::new("git");
+    git_cred
+        .args(["credential", "approve"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    #[cfg(target_os = "windows")]
+    git_cred.creation_flags(0x0800_0000);
+
+    if let Ok(mut child) = git_cred.spawn() {
+        if let Some(mut stdin) = child.stdin.take() {
+            let payload = format!(
+                "protocol=https\nhost=github.com\nusername={login}\npassword={token}\n\n"
+            );
+            let _ = stdin.write_all(payload.as_bytes()).await;
+            let _ = stdin.shutdown().await;
+        }
+        let _ = child.wait().await;
+    }
+
+    gh_ok
+}
+
+async fn check_gh_cli_signed_in() -> bool {
+    let mut cmd = Command::new("gh");
+    cmd.args(["auth", "status", "--hostname", "github.com"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    #[cfg(target_os = "windows")]
+    cmd.creation_flags(0x0800_0000);
+    cmd.status().await.map(|s| s.success()).unwrap_or(false)
+}
+
+fn default_game_project_dir(game_repo: &str) -> Option<PathBuf> {
+    let base = dirs::document_dir().or_else(dirs::home_dir)?;
+    let repo_leaf = game_repo
+        .trim()
+        .rsplit('/')
+        .next()
+        .filter(|s| !s.is_empty())
+        .unwrap_or("OurGame");
+    let folder_name = if repo_leaf.eq_ignore_ascii_case("our-game") {
+        "OurGame"
+    } else {
+        repo_leaf
+    };
+    Some(base.join(folder_name))
+}
+
+async fn ensure_game_project_cloned(
+    client: &reqwest::Client,
+    token: &str,
+    game_repo: &str,
+) -> (Option<String>, Option<String>) {
+    let repo = game_repo.trim();
+    if repo.is_empty() {
+        return (None, None);
+    }
+
+    let Some(target_dir) = default_game_project_dir(repo) else {
+        return (None, None);
+    };
+    let dir_str = target_dir.to_string_lossy().to_string();
+
+    if target_dir.join(".git").exists() {
+        return (
+            Some(dir_str.clone()),
+            Some(format!("Game project ready at {dir_str}")),
+        );
+    }
+
+    // Verify access to the game repo (after pending invites have been accepted)
+    let repo_url = format!("https://api.github.com/repos/{repo}");
+    let has_access = match client.get(&repo_url).send().await {
+        Ok(resp) => resp.status().is_success(),
+        Err(_) => false,
+    };
+    if !has_access {
+        return (
+            None,
+            Some(format!(
+                "Signed in! Waiting for admin invite to {repo} — once invited, Granite will auto-accept and clone it."
+            )),
+        );
+    }
+
+    if let Some(parent) = target_dir.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+
+    let authed_url = format!("https://x-access-token:{token}@github.com/{repo}.git");
+    let clean_url = format!("https://github.com/{repo}.git");
+    match run_git_cmd(None, &["clone", &authed_url, &dir_str]).await {
+        Ok((true, _, _)) => {
+            let _ = run_git_cmd(Some(&dir_str), &["remote", "set-url", "origin", &clean_url]).await;
+            let _ = run_git_cmd(Some(&dir_str), &["lfs", "install", "--local"]).await;
+            let _ = run_git_cmd(Some(&dir_str), &["lfs", "pull"]).await;
+            (
+                Some(dir_str.clone()),
+                Some(format!("Cloned {repo} into {dir_str}")),
+            )
+        }
+        Ok((false, _, err)) => (
+            None,
+            Some(format!(
+                "Signed in, but auto-clone failed: {}",
+                err.replace(token, "***").trim()
+            )),
+        ),
+        Err(e) => (None, Some(format!("Signed in, but git clone failed: {e}"))),
+    }
+}
+
 #[tauri::command]
 pub async fn granite_gh_get_auth() -> Result<GithubAuthState, String> {
     let Some(stored) = load_stored_auth()? else {
@@ -233,12 +395,26 @@ pub async fn granite_gh_get_auth() -> Result<GithubAuthState, String> {
             is_admin: false,
             game_repo: DEFAULT_GAME_REPO.to_string(),
             accepted_invites: Vec::new(),
+            cli_signed_in: false,
+            project_path: None,
+            project_status: None,
         });
     };
 
     let client = gh_client(&stored.token)?;
     let accepted = accept_pending_invitations(&client).await;
     let is_admin = check_repo_admin(&client, &stored.game_repo, &stored.login).await;
+    let cli_signed_in = check_gh_cli_signed_in().await;
+    let existing_dir = default_game_project_dir(&stored.game_repo)
+        .filter(|d| d.join(".git").exists())
+        .map(|d| d.to_string_lossy().to_string());
+    let (project_path, project_status) = if existing_dir.is_some() {
+        (existing_dir, None)
+    } else if !accepted.is_empty() {
+        ensure_game_project_cloned(&client, &stored.token, &stored.game_repo).await
+    } else {
+        (None, None)
+    };
 
     Ok(GithubAuthState {
         signed_in: true,
@@ -249,6 +425,9 @@ pub async fn granite_gh_get_auth() -> Result<GithubAuthState, String> {
         is_admin,
         game_repo: stored.game_repo,
         accepted_invites: accepted,
+        cli_signed_in,
+        project_path,
+        project_status,
     })
 }
 
@@ -313,9 +492,16 @@ pub async fn granite_gh_sign_in(
         let _ = run_git_cmd(None, &["config", "--global", "user.email", em]).await;
     }
 
+    // Automatically sign into GitHub CLI (`gh`) and Git credential manager
+    let cli_signed_in = sign_in_gh_cli(trimmed, &login).await;
+
     // Automatically accept any pending repository collaborator invitations
     let accepted = accept_pending_invitations(&client).await;
     let is_admin = check_repo_admin(&client, &repo, &login).await;
+
+    // Automatically clone / attach the shared game project if accessible
+    let (project_path, project_status) =
+        ensure_game_project_cloned(&client, trimmed, &repo).await;
 
     Ok(GithubAuthState {
         signed_in: true,
@@ -326,6 +512,9 @@ pub async fn granite_gh_sign_in(
         is_admin,
         game_repo: repo,
         accepted_invites: accepted,
+        cli_signed_in,
+        project_path,
+        project_status,
     })
 }
 

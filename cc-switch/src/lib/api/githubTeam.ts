@@ -9,6 +9,9 @@ export interface GithubAuthState {
   is_admin: boolean;
   game_repo: string;
   accepted_invites: string[];
+  cli_signed_in: boolean;
+  project_path: string | null;
+  project_status: string | null;
 }
 
 export interface GithubCollaborator {
