@@ -475,6 +475,7 @@ export function AiTeamBoard({
   onConfigSaved,
   reloadNonce = 0,
 }: AiTeamBoardProps) {
+  const [teamMode, setTeamMode] = useState(true);
   const [leaders, setLeaders] = useState<Candidate[]>([
     {
       agent: "opencode",
@@ -514,6 +515,7 @@ export function AiTeamBoard({
       );
       setDoctorRows(doc);
       if (cfg) {
+        setTeamMode(cfg.team_mode ?? true);
         setLeaders(
           cfg.priority && cfg.priority.length > 0
             ? cfg.priority
@@ -543,6 +545,7 @@ export function AiTeamBoard({
       nextLeaders: Candidate[],
       nextWorkers: string[],
       extra?: {
+        teamMode?: boolean;
         concurrency?: number;
         autoIntegrate?: boolean;
         restoreLeader?: boolean;
@@ -555,6 +558,7 @@ export function AiTeamBoard({
           nextWorkers.length > 0 ? nextWorkers.join(", ") : "none";
         const saved = await leafOrchApi.setConfig({
           repo: repo?.trim() || undefined,
+          teamMode: extra?.teamMode,
           priority: priorityStr,
           workerPool: workerStr,
           concurrency: extra?.concurrency,
@@ -730,20 +734,52 @@ export function AiTeamBoard({
   );
   const workerSet = useMemo(() => new Set(workers), [workers]);
 
+  const activeSingleAgent = leaders[0] ?? {
+    agent: "opencode",
+    model: defaultModelFor("opencode"),
+  };
+
+  const selectNormalAgent = (agent: OrchAgentId) => {
+    const existing = leaders.find((c) => c.agent === agent);
+    const chosen: Candidate = existing ?? {
+      agent,
+      model: defaultModelFor(agent),
+    };
+    const rest = leaders.filter((c) => c.agent !== agent);
+    const nextLeaders = [chosen, ...rest];
+    setLeaders(nextLeaders);
+    void persistTeam(nextLeaders, workers, { teamMode: false });
+  };
+
   return (
     <div className="space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div>
-          <h3 className="text-sm font-semibold text-fg-1">
-            Drag &amp; Drop Leaders and Workers
-          </h3>
+      {/* Mode Switch: Leaders & Workers vs Normal Single-Agent */}
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-subtle/40 px-4 py-3">
+        <div className="space-y-0.5">
+          <div className="flex items-center gap-2">
+            <Users className="h-4 w-4 text-primary" />
+            <Label htmlFor="ai-team-mode-toggle" className="text-sm font-semibold text-fg-1">
+              Leaders &amp; Workers System
+            </Label>
+            <Badge
+              variant="outline"
+              className={cn(
+                "h-5 text-[10px]",
+                teamMode
+                  ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400"
+                  : "border-border bg-background text-fg-2",
+              )}
+            >
+              {teamMode ? "Team Mode" : "Normal Mode"}
+            </Badge>
+          </div>
           <p className="text-xs text-fg-3">
-            Drag AI agents to choose your #1 Leader, automatic backups, and
-            Workers. Changes save automatically.
+            {teamMode
+              ? "On — your #1 Leader handles simple tasks solo and delegates big tasks to Workers."
+              : "Off — uses a single AI agent directly as normal with no leaders or workers."}
           </p>
         </div>
-
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2.5">
           {saveState === "saving" && (
             <span className="inline-flex items-center gap-1 text-xs text-fg-3">
               <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -753,22 +789,108 @@ export function AiTeamBoard({
           {saveState === "saved" && (
             <span className="inline-flex items-center gap-1 text-xs text-emerald-600 dark:text-emerald-400">
               <Check className="h-3.5 w-3.5" />
-              Saved automatically
+              Saved
             </span>
           )}
-          <Button
-            type="button"
-            size="sm"
-            variant="outline"
-            className="h-7 gap-1.5 text-xs"
-            disabled={loading}
-            onClick={() => void loadBoard()}
-          >
-            <RefreshCw className={cn("h-3 w-3", loading && "animate-spin")} />
-            Check Agents
-          </Button>
+          <Switch
+            id="ai-team-mode-toggle"
+            checked={teamMode}
+            onCheckedChange={(checked) => {
+              setTeamMode(checked);
+              void persistTeam(leaders, workers, { teamMode: checked });
+            }}
+          />
         </div>
       </div>
+
+      {!teamMode ? (
+        /* ─── NORMAL SINGLE-AGENT MODE ──────────────────────────────────── */
+        <div className="space-y-3 rounded-xl border border-border bg-subtle/20 p-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="text-sm font-semibold text-fg-1">
+                Choose Your AI Agent (Normal Mode)
+              </h3>
+              <p className="text-xs text-fg-3">
+                Pick one AI agent to run directly on every prompt — no multi-agent delegation or workers.
+              </p>
+            </div>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              className="h-7 gap-1.5 text-xs"
+              disabled={loading}
+              onClick={() => void loadBoard()}
+            >
+              <RefreshCw className={cn("h-3 w-3", loading && "animate-spin")} />
+              Check Agents
+            </Button>
+          </div>
+
+          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+            {ORCH_AGENTS.map((agent) => {
+              const meta = getAgentMeta(agent);
+              const isSelected = activeSingleAgent.agent === agent;
+              const row = doctorByAgent.get(agent);
+              return (
+                <button
+                  key={agent}
+                  type="button"
+                  onClick={() => selectNormalAgent(agent)}
+                  className={cn(
+                    "flex items-start gap-3 rounded-lg border p-3 text-left transition-all",
+                    isSelected
+                      ? "border-primary bg-primary/[0.06] ring-1 ring-primary/40"
+                      : "border-border bg-background hover:border-border/80 hover:bg-subtle/40",
+                  )}
+                >
+                  <Bot className={cn("mt-0.5 h-4 w-4 shrink-0", meta.accent)} />
+                  <div className="min-w-0 flex-1 space-y-0.5">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="text-sm font-medium text-fg-1">
+                        {meta.label}
+                      </span>
+                      <AgentStatusPill row={row} />
+                      {isSelected && (
+                        <Badge className="h-4 px-1.5 text-[10px]">Active</Badge>
+                      )}
+                    </div>
+                    <p className="text-[11px] text-fg-3">{meta.tagline}</p>
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      ) : (
+        /* ─── LEADERS & WORKERS DRAG-AND-DROP MODE ──────────────────────── */
+        <>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="text-sm font-semibold text-fg-1">
+                Drag &amp; Drop Leaders and Workers
+              </h3>
+              <p className="text-xs text-fg-3">
+                Drag AI agents to choose your #1 Leader, automatic backups, and
+                Workers. Changes save automatically.
+              </p>
+            </div>
+
+            <div className="flex items-center gap-2">
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                className="h-7 gap-1.5 text-xs"
+                disabled={loading}
+                onClick={() => void loadBoard()}
+              >
+                <RefreshCw className={cn("h-3 w-3", loading && "animate-spin")} />
+                Check Agents
+              </Button>
+            </div>
+          </div>
 
       <DndContext
         sensors={sensors}
@@ -980,6 +1102,8 @@ export function AiTeamBoard({
           </div>
         </div>
       </div>
+        </>
+      )}
     </div>
   );
 }

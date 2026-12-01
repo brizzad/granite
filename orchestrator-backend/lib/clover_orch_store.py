@@ -16,6 +16,7 @@ import clovercommon as c
 ORCH_AGENTS = ("claude", "codex", "antigravity", "opencode")
 
 DEFAULT_CONFIG: dict[str, Any] = {
+    "team_mode": True,              # True = Leaders & Workers; False = Normal single-agent mode
     "priority": [{"agent": a, "model": None} for a in ORCH_AGENTS],
     "worker_pool": list(ORCH_AGENTS),
     "autonomy": "semi",             # manual | semi | full
@@ -121,6 +122,7 @@ def normalize_config(raw: dict[str, Any] | None) -> dict[str, Any]:
         raise ValueError(f"autonomy must be one of: {', '.join(AUTONOMY_MODES)}")
     if merged["permissions"] not in PERMISSION_MODES:
         raise ValueError(f"permissions must be one of: {', '.join(PERMISSION_MODES)}")
+    merged["team_mode"] = bool(merged.get("team_mode", True))
     merged["max_concurrency"] = max(1, min(16, int(merged["max_concurrency"])))
     merged["default_cooldown_sec"] = max(15, int(merged["default_cooldown_sec"]))
     merged["followup_interval_sec"] = max(10, int(merged["followup_interval_sec"]))

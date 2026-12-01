@@ -516,6 +516,33 @@ class TestDaemonOrchestrationLifecycle(unittest.TestCase):
             info = adapters.classify_failure("opencode", 1, "", "\x1b[91m\x1b[1mError: \x1b[0mUnexpected error")
             self.assertEqual(info["summary"], "Error: Unexpected error")
 
+    def test_team_mode_off_ignores_worker_tasks(self):
+        cfg_off = ostore.normalize_config({"team_mode": False})
+        self.assertFalse(cfg_off["team_mode"])
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            repo = root / "repo"
+            repo.mkdir()
+            _init_git_repo(repo)
+            with mock.patch.multiple(c, XDG_STATE=root / "state", XDG_CONFIG=root / "cfg", USER_CFG=root / "cfg/clover"), \
+                 mock.patch.object(adapters, "is_agent_installed", return_value=True):
+                ostore.save_global_config({"team_mode": False})
+                st = ostore.OrchStore(root / "state/clover/orchestrate/orch.db")
+                daemon = orch.OrchestrationDaemon(st)
+                proj = daemon.start_project(
+                    goal="Build a big feature",
+                    repo_path=repo,
+                    leader="opencode",
+                )
+                # Even if an agent emits worker_tasks, team_mode=False forces single-agent execution
+                created = daemon._apply_plan(st.get_project(proj["id"]), {
+                    "context_summary": "Single agent",
+                    "leader_task": {"title": "Do it", "description": "All work"},
+                    "worker_tasks": [{"key": "w1", "title": "Should be ignored", "description": "No"}],
+                })
+                self.assertEqual(len(created), 1)
+                self.assertEqual(created[0]["role"], "leader_slice")
+
 
 if __name__ == "__main__":
     unittest.main()

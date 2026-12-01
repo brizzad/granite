@@ -90,6 +90,20 @@ def rpc_call(action: str, params: dict[str, Any] | None = None, *, timeout: floa
     raise ConnectionRefusedError("orchestration daemon is not running")
 
 
+def _daemon_code_fingerprint() -> str:
+    """Fingerprint of core orchestrator modules so app updates auto-restart stale daemons."""
+    lib_dir = Path(__file__).resolve().parent
+    parts: list[str] = []
+    for name in ("clover_orchestrate.py", "clover_orch_adapters.py", "clover_orch_store.py"):
+        p = lib_dir / name
+        try:
+            st = p.stat()
+            parts.append(f"{name}:{st.st_size}:{st.st_mtime_ns}")
+        except OSError:
+            parts.append(f"{name}:0:0")
+    return "|".join(parts)
+
+
 def daemon_running() -> bool:
     try:
         r = rpc_call("ping", timeout=1.5)
@@ -99,8 +113,23 @@ def daemon_running() -> bool:
 
 
 def ensure_daemon(wait_sec: float = 8.0) -> bool:
-    if daemon_running():
-        return True
+    want_fp = _daemon_code_fingerprint()
+    try:
+        r = rpc_call("ping", timeout=1.5)
+        if r.get("ok"):
+            got_fp = (r.get("result") or {}).get("code_fingerprint")
+            if got_fp == want_fp:
+                return True
+            # Stale daemon from an older Granite version — restart it cleanly!
+            try:
+                rpc_call("stop_daemon", timeout=2.0)
+            except Exception:
+                pass
+            stop_deadline = time.monotonic() + 3.0
+            while time.monotonic() < stop_deadline and daemon_running():
+                time.sleep(0.1)
+    except Exception:
+        pass
     if os.name == "posix" and c.have("systemctl") and os.environ.get("XDG_RUNTIME_DIR"):
         # Use the packaged supervisor when available, so unexpected exits restart.
         started = subprocess.run(["systemctl", "--user", "start", "clover-orchestrate.service"],
@@ -137,7 +166,59 @@ def ensure_daemon(wait_sec: float = 8.0) -> bool:
 
 
 # --------------------------------------------------------------------------- prompts
-def _leader_plan_prompt(proj: dict[str, Any], pool: list[str], repo_files_hint: str) -> str:
+def _leader_plan_prompt(
+    proj: dict[str, Any],
+    pool: list[str],
+    repo_files_hint: str,
+    *,
+    team_mode: bool = True,
+) -> str:
+    if not team_mode:
+        return f"""You are a single AI coding assistant ({proj['leader_agent']}) working directly on this repository.
+Project ID: {proj['id']}
+Title: {proj['title']}
+Repository: {proj['repo_path']} (base commit: {proj['base_commit'][:10]})
+Permissions mode: {proj['permissions']}
+
+REQUEST:
+{proj['goal']}
+
+TOP-LEVEL REPO FILES:
+{repo_files_hint}
+
+INSTRUCTIONS:
+1. Analyze the request and codebase concisely.
+2. Leaders & Workers mode is OFF — handle everything directly as a single agent (never delegate to workers):
+   - If this is a question, explanation, or read-only lookup, answer it immediately with `"mode": "direct_answer"` and `"direct_answer": "..."`.
+   - If this requires code or file changes, emit `"mode": "solo"` with a single `leader_task` and `"worker_tasks": []`.
+3. Submit your response using `orch_submit_plan` OR a single `<clover-plan>` JSON block:
+
+For a question (no code changes):
+<clover-plan>
+{{
+  "mode": "direct_answer",
+  "direct_answer": "Clear, complete answer to the user's question.",
+  "context_summary": "Answered directly."
+}}
+</clover-plan>
+
+For code changes:
+<clover-plan>
+{{
+  "mode": "solo",
+  "context_summary": "Brief summary of changes to make",
+  "leader_task": {{
+    "title": "Implement requested changes",
+    "description": "Exact requirements, files to modify, verification steps",
+    "owned_paths": [],
+    "estimated_sec": 120
+  }},
+  "worker_tasks": []
+}}
+</clover-plan>
+Do NOT make destructive repo changes during planning; coding happens inside your isolated worktree once scheduled.
+"""
+
     workers_line = (
         ", ".join(pool)
         if pool
@@ -444,7 +525,8 @@ class OrchestrationDaemon:
         # Validate the whole symbolic graph before creating any task/worktree.
         existing = self.store.list_tasks(pid)
         graph = {t["id"]: t["depends_on"] for t in existing}
-        raw_workers = plan.get("worker_tasks") or []
+        team_mode = bool((proj.get("config") or {}).get("team_mode", True))
+        raw_workers = (plan.get("worker_tasks") or []) if team_mode else []
         if not isinstance(raw_workers, list):
             raise ValueError("worker_tasks must be a list")
         specs: list[dict[str, Any]] = []
@@ -504,7 +586,7 @@ class OrchestrationDaemon:
             key_to_id["leader"] = proj["leader_slice_task_id"]
 
         # First allocate task IDs so symbolic `key` dependencies resolve cleanly
-        worker_specs = [w for w in (plan.get("worker_tasks") or []) if isinstance(w, dict)]
+        worker_specs = [w for w in raw_workers if isinstance(w, dict)]
         pending_specs: list[tuple[str, dict[str, Any]]] = []
         for idx, ws in enumerate(worker_specs):
             tid = ostore.new_id("task")
@@ -1002,11 +1084,12 @@ class OrchestrationDaemon:
         try:
             repo_entries = sorted(p.name for p in Path(proj["repo_path"]).iterdir() if p.name != ".git")[:60]
             cfg = proj.get("config") or ostore.load_config(proj["repo_path"])
+            team_mode = bool(cfg.get("team_mode", True))
             configured_pool = cfg.get("worker_pool")
             if configured_pool is None:
                 configured_pool = list(ostore.ORCH_AGENTS)
-            pool = [a for a in configured_pool if adapters.is_agent_installed(a)]
-            prompt = _leader_plan_prompt(proj, pool, ", ".join(repo_entries))
+            pool = [a for a in configured_pool if adapters.is_agent_installed(a)] if team_mode else []
+            prompt = _leader_plan_prompt(proj, pool, ", ".join(repo_entries), team_mode=team_mode)
             orch_env = {
                 "XDG_STATE_HOME": str(c.XDG_STATE),
                 "CLOVER_ORCH_PROJECT_ID": pid,
@@ -1268,6 +1351,8 @@ class OrchestrationDaemon:
     ) -> None:
         pid = proj["id"]
         cfg = proj.get("config") or ostore.load_config(proj["repo_path"])
+        if agent == "opencode" and "no session table" in f"{stderr}\n{stdout}".lower():
+            adapters.heal_all_opencode_dbs()
         info = adapters.classify_failure(
             agent, rc, stdout, stderr, default_cooldown=int(cfg.get("default_cooldown_sec", 300)),
         )
@@ -1543,7 +1628,12 @@ class OrchestrationDaemon:
 
     def _dispatch_locked(self, action: str, p: dict[str, Any]) -> Any:
         if action == "ping":
-            return {"pong": True, "pid": os.getpid(), "time": ostore.now_ts()}
+            return {
+                "pong": True,
+                "pid": os.getpid(),
+                "time": ostore.now_ts(),
+                "code_fingerprint": _daemon_code_fingerprint(),
+            }
         if action == "poke":
             self.notify_wakeup()
             return {"woken": True}
@@ -1958,6 +2048,7 @@ def cli(a) -> int:
                 ap.add_argument("--in-repo", action="store_true")
                 ap.add_argument("--priority")
                 ap.add_argument("--worker-pool")
+                ap.add_argument("--team-mode", choices=["true", "false"])
                 ap.add_argument("--autonomy", choices=ostore.AUTONOMY_MODES)
                 ap.add_argument("--permissions", choices=ostore.PERMISSION_MODES)
                 ap.add_argument("--concurrency", type=int)
@@ -1977,6 +2068,8 @@ def cli(a) -> int:
                         upd["worker_pool"] = []
                     else:
                         upd["worker_pool"] = [x.strip().lower() for x in raw_wp.split(",") if x.strip()]
+                if pa.team_mode is not None:
+                    upd["team_mode"] = pa.team_mode == "true"
                 if pa.autonomy:
                     upd["autonomy"] = pa.autonomy
                 if pa.permissions:

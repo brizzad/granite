@@ -100,6 +100,7 @@ export type OrchDoctorRow = {
 };
 
 export type OrchConfig = {
+  team_mode?: boolean;
   priority: Candidate[];
   worker_pool: string[];
   autonomy: string;
@@ -290,6 +291,7 @@ export const leafOrchApi = {
     runOrch<OrchConfig>(repo ? ["config", "show", repo] : ["config", "show"]),
   setConfig: (o: {
     repo?: string;
+    teamMode?: boolean;
     priority?: string;
     workerPool?: string;
     autonomy?: string;
@@ -304,6 +306,9 @@ export const leafOrchApi = {
   }) => {
     const args = ["config", "set"];
     if (o.repo) args.push("--repo", o.repo);
+    if (o.teamMode !== undefined) {
+      args.push("--team-mode", String(o.teamMode));
+    }
     if (o.priority !== undefined) args.push("--priority", o.priority);
     if (o.workerPool !== undefined) args.push("--worker-pool", o.workerPool);
     if (o.autonomy) args.push("--autonomy", o.autonomy);

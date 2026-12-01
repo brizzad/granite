@@ -255,9 +255,7 @@ def build_invocation(
             except OSError:
                 pass
             env["OPENCODE_DB"] = str(orch_oc_dir / "opencode-orch.db")
-        _ensure_healthy_opencode_db(Path(env["OPENCODE_DB"]))
-        for candidate_db in _default_opencode_db_candidates(env):
-            _ensure_healthy_opencode_db(candidate_db)
+        heal_all_opencode_dbs(env)
         if len(prompt) <= 5000:
             args.append(prompt)
             stdin_payload = None
@@ -275,6 +273,7 @@ def _ensure_healthy_opencode_db(db_path: Path) -> bool:
     """Repair an OpenCode SQLite DB that would crash with 'Database is not empty and has no session table'.
 
     Leaves healthy databases (containing a `session` or `session_v2` table, or completely empty) untouched.
+    Uses plain path connection (no SQLite URI) so Windows paths with backslashes and spaces work reliably.
     Returns True if a broken/corrupt database was quarantined and reset.
     """
     try:
@@ -285,7 +284,7 @@ def _ensure_healthy_opencode_db(db_path: Path) -> bool:
 
     broken = False
     try:
-        con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=2.0)
+        con = sqlite3.connect(str(db_path), timeout=2.0)
         try:
             rows = con.execute(
                 "SELECT name FROM sqlite_master "
@@ -305,13 +304,18 @@ def _ensure_healthy_opencode_db(db_path: Path) -> bool:
         return False
 
     backup = db_path.with_name(f"{db_path.name}.broken-{int(time.time())}")
-    try:
-        db_path.replace(backup)
-    except OSError:
+    for attempt in range(2):
         try:
-            db_path.unlink(missing_ok=True)
+            db_path.replace(backup)
+            break
         except OSError:
-            return False
+            if attempt == 0:
+                time.sleep(0.2)
+            else:
+                try:
+                    db_path.unlink(missing_ok=True)
+                except OSError:
+                    return False
     for suffix in ("-wal", "-shm"):
         try:
             Path(f"{db_path}{suffix}").unlink(missing_ok=True)
@@ -321,17 +325,45 @@ def _ensure_healthy_opencode_db(db_path: Path) -> bool:
 
 
 def _default_opencode_db_candidates(env: dict[str, str]) -> list[Path]:
-    """Return candidate paths where OpenCode CLI may open opencode.db on Linux/macOS/Windows."""
-    out: list[Path] = []
+    """Return candidate OpenCode DB paths across Linux, macOS, and Windows (including channel DBs)."""
+    dirs: list[Path] = []
     xdg_data = env.get("XDG_DATA_HOME")
     if xdg_data:
-        out.append(Path(xdg_data) / "opencode" / "opencode.db")
+        dirs.append(Path(xdg_data) / "opencode")
     home = Path.home()
-    out.append(home / ".local" / "share" / "opencode" / "opencode.db")
-    local_app = env.get("LOCALAPPDATA")
-    if local_app:
-        out.append(Path(local_app) / "opencode" / "opencode.db")
+    dirs.append(home / ".local" / "share" / "opencode")
+    for var in ("LOCALAPPDATA", "APPDATA"):
+        val = env.get(var)
+        if val:
+            dirs.append(Path(val) / "opencode")
+    out: list[Path] = []
+    seen: set[str] = set()
+    for d in dirs:
+        candidates = [d / "opencode.db"]
+        try:
+            if d.is_dir():
+                candidates.extend(sorted(d.glob("opencode*.db")))
+        except OSError:
+            pass
+        for p in candidates:
+            key = str(p)
+            if key not in seen:
+                seen.add(key)
+                out.append(p)
     return out
+
+
+def heal_all_opencode_dbs(env: dict[str, str] | None = None) -> int:
+    """Scan all candidate OpenCode DB locations and quarantine any broken DB lacking a session table."""
+    e = env if env is not None else dict(os.environ)
+    healed = 0
+    if e.get("OPENCODE_DB"):
+        if _ensure_healthy_opencode_db(Path(e["OPENCODE_DB"])):
+            healed += 1
+    for p in _default_opencode_db_candidates(e):
+        if _ensure_healthy_opencode_db(p):
+            healed += 1
+    return healed
 
 
 def parse_stream_line(agent: str, line: str) -> dict[str, Any]:
