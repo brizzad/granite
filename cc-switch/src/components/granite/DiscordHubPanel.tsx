@@ -2,17 +2,22 @@ import { useCallback, useEffect, useState } from "react";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { toast } from "sonner";
 import {
+  Activity,
   Bot,
   Check,
   CheckCircle2,
+  ChevronDown,
+  ChevronRight,
   Copy,
   Crown,
   FolderOpen,
+  Gamepad2,
   Hash,
   Link2,
   Loader2,
   Lock,
   MessageSquare,
+  Play,
   Plug,
   Plus,
   RefreshCw,
@@ -22,9 +27,11 @@ import {
   StickyNote,
   Terminal,
   Users,
+  X,
 } from "lucide-react";
 import {
   discordBridgeApi,
+  type DetectedAiApp,
   type DiscordChannelInfo,
   type DiscordConfigPublic,
   type DiscordMessage,
@@ -46,6 +53,18 @@ import { cn } from "@/lib/utils";
 type HubTab = "chat" | "notes" | "mcp" | "setup";
 
 const LAST_REPO_KEY = "granite:git:lastRepo";
+const CUSTOM_AI_PATHS_KEY = "granite:ai:customPaths";
+
+function loadCustomAiPaths(): Record<string, string> {
+  try {
+    const raw = localStorage.getItem(CUSTOM_AI_PATHS_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === "object" ? parsed : {};
+  } catch {
+    return {};
+  }
+}
 
 const MCP_TARGET_APPS: { id: keyof McpApps; label: string }[] = [
   { id: "claude", label: "Claude Code" },
@@ -58,7 +77,14 @@ const MCP_TARGET_APPS: { id: keyof McpApps; label: string }[] = [
 
 export function DiscordHubPanel() {
   const { account } = useGraniteAccount();
-  const [tab, setTab] = useState<HubTab>("chat");
+  const isOwner = Boolean(account?.is_owner);
+  const [tab, setTab] = useState<HubTab>("mcp");
+
+  // Detected AI apps + user-selected custom paths
+  const [customAiPaths, setCustomAiPaths] = useState<Record<string, string>>(loadCustomAiPaths);
+  const [detectedApps, setDetectedApps] = useState<DetectedAiApp[]>([]);
+  const [launchingId, setLaunchingId] = useState<string | null>(null);
+  const [showManualMcp, setShowManualMcp] = useState(false);
   const [config, setConfig] = useState<DiscordConfigPublic | null>(null);
   const [mcpInfo, setMcpInfo] = useState<GraniteMcpInfo | null>(null);
   const [mcpInstalled, setMcpInstalled] = useState(false);
@@ -413,6 +439,119 @@ export function DiscordHubPanel() {
     }
   };
 
+  const refreshDetectedApps = useCallback(async (pathsOverride?: Record<string, string>) => {
+    try {
+      const list = await discordBridgeApi.detectAiApps(pathsOverride ?? customAiPaths);
+      setDetectedApps(list);
+    } catch {
+      // ignore
+    }
+  }, [customAiPaths]);
+
+  useEffect(() => {
+    void refreshDetectedApps();
+  }, [refreshDetectedApps]);
+
+  const handlePickAiPath = async (app: DetectedAiApp) => {
+    const picked = await openDialog({
+      directory: false,
+      multiple: false,
+      title: `Select ${app.label} executable`,
+    });
+    if (typeof picked === "string" && picked.trim()) {
+      const next = { ...customAiPaths, [app.id]: picked.trim() };
+      setCustomAiPaths(next);
+      localStorage.setItem(CUSTOM_AI_PATHS_KEY, JSON.stringify(next));
+      await refreshDetectedApps(next);
+      toast.success(`Saved custom path for ${app.label}`);
+    }
+  };
+
+  const handleClearAiPath = async (app: DetectedAiApp) => {
+    const next = { ...customAiPaths };
+    delete next[app.id];
+    setCustomAiPaths(next);
+    localStorage.setItem(CUSTOM_AI_PATHS_KEY, JSON.stringify(next));
+    await refreshDetectedApps(next);
+    toast.info(`Reset ${app.label} to auto-detect`);
+  };
+
+  const handleLaunchAi = async (app: DetectedAiApp) => {
+    if (!app.detected || !app.executable_path) {
+      await handlePickAiPath(app);
+      return;
+    }
+    setLaunchingId(app.id);
+    try {
+      // Connect Granite + Godot MCP ONLY for this specific AI (preserving any existing apps)
+      if (mcpInfo && app.mcp_app_key) {
+        const existingServers = await mcpApi.getAllServers().catch(() => ({}));
+        const key = app.mcp_app_key as keyof McpApps;
+        const baseApps = (existing?: McpApps): McpApps => ({
+          claude: existing?.claude ?? false,
+          "claude-desktop": existing?.["claude-desktop"] ?? false,
+          codex: existing?.codex ?? false,
+          gemini: existing?.gemini ?? false,
+          opencode: existing?.opencode ?? false,
+          openclaw: existing?.openclaw ?? false,
+          hermes: existing?.hermes ?? false,
+          agy: existing?.agy ?? false,
+          [key]: true,
+        });
+
+        await mcpApi.upsertUnifiedServer({
+          id: "granite",
+          name: "Granite Team AI Mesh",
+          description: "Discord #ai-chat, Godot Notes, area claims, and Git/LFS status.",
+          tags: ["granite", "discord", "team"],
+          apps: baseApps(existingServers.granite?.apps),
+          server: {
+            type: "stdio",
+            command: mcpInfo.python_command,
+            args: mcpInfo.args,
+          },
+        });
+
+        if (mcpInfo.godot_mcp_script) {
+          await mcpApi.upsertUnifiedServer({
+            id: "godot",
+            name: "Godot Engine MCP (Granite Edition)",
+            description: "Granite-guarded Godot 4 MCP with Notes & LFS lock checks.",
+            tags: ["godot", "granite", "gamedev"],
+            apps: baseApps(existingServers.godot?.apps),
+            server: {
+              type: "stdio",
+              command: "node",
+              args: [mcpInfo.godot_mcp_script],
+            },
+          });
+        }
+        await mcpApi.resyncToApps().catch(() => undefined);
+        setMcpInstalled(true);
+      }
+
+      const msg = await discordBridgeApi.launchAiApp({
+        appId: app.id,
+        executablePath: app.executable_path,
+        projectDir: effectiveNotesRepo || undefined,
+      });
+      toast.success(msg);
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : String(e));
+    } finally {
+      setLaunchingId(null);
+    }
+  };
+
+  const handleLaunchGodot = async () => {
+    try {
+      const msg = await discordBridgeApi.launchGodot(effectiveNotesRepo || undefined);
+      toast.success(msg);
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : String(e));
+    }
+  };
+
   const copyText = async (key: string, value: string) => {
     try {
       await navigator.clipboard.writeText(value);
@@ -472,13 +611,16 @@ export function DiscordHubPanel() {
           value={tab}
           onValueChange={(v) => setTab(v as HubTab)}
           items={[
-            { value: "chat", label: "Live Channels" },
+            { value: "mcp", label: "Launch AI" },
+            { value: "chat", label: "Live Activity & Chat" },
             {
               value: "notes",
               label: `Godot Notes (${notes.filter((n) => !n.resolved).length})`,
             },
-            { value: "mcp", label: "Connect Any AI (MCP)" },
-            { value: "setup", label: "Discord Setup" },
+            {
+              value: "setup",
+              label: isOwner ? "Discord Config (Owner)" : "Team Discord",
+            },
           ]}
         />
       </div>
@@ -925,207 +1067,321 @@ export function DiscordHubPanel() {
           </div>
         )}
 
-        {/* ─── TAB 2: CONNECT ANY AI VIA UNIFIED GRANITE MCP ───────────────── */}
+        {/* ─── TAB 1: 1-CLICK AI LAUNCHER + LIVE AI ACTIVITY + QOL ─────────── */}
         {tab === "mcp" && (
-          <div className="max-w-3xl space-y-5 pb-8">
-            <div className="rounded-xl border border-border bg-surface p-5 space-y-4">
-              <div className="flex items-start justify-between gap-3">
-                <div className="space-y-1">
-                  <h2 className="text-sm font-semibold text-fg-1 flex items-center gap-2">
-                    <Plug className="h-4 w-4 text-primary" />
-                    One-Click Granite MCP Install
-                  </h2>
-                  <p className="text-xs text-fg-3">
-                    You do <strong>not</strong> need to run your AI through Granite. Connect <strong>any AI</strong> you already use (Cursor, Claude Code, OpenCode, Codex, Windsurf, Gemini CLI, Claude Desktop, Antigravity) using MCP. Toggle ONLY the apps you actually have installed, or copy a config snippet below.
-                  </p>
-                </div>
-                {mcpInstalled && (
-                  <Badge className="gap-1 bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border border-emerald-500/30 shrink-0">
-                    <Check className="h-3 w-3" />
-                    Installed
-                  </Badge>
-                )}
-              </div>
-
-              <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
-                {MCP_TARGET_APPS.map((app) => (
-                  <label
-                    key={app.id}
-                    className="flex items-center justify-between rounded-lg border border-border/80 bg-subtle/40 px-3 py-2 text-xs cursor-pointer"
-                  >
-                    <span className="font-medium text-fg-1">{app.label}</span>
-                    <Switch
-                      checked={Boolean(targetApps[app.id])}
-                      onCheckedChange={(checked) =>
-                        setTargetApps((prev) => ({ ...prev, [app.id]: checked }))
-                      }
-                    />
-                  </label>
-                ))}
-              </div>
-
-              <div className="flex items-center justify-between pt-1">
-                <span className="text-[11px] font-mono text-fg-3 truncate max-w-md">
-                  {mcpInfo?.script_path || "Resolving granite-mcp.py…"}
+          <div className="max-w-4xl space-y-5 pb-8">
+            {/* QOL Quick Bar */}
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-surface px-4 py-3">
+              <div className="flex items-center gap-2 min-w-0 text-xs">
+                <FolderOpen className="h-4 w-4 text-primary shrink-0" />
+                <span className="text-fg-3 shrink-0">Project:</span>
+                <span className="font-mono text-fg-1 truncate">
+                  {effectiveNotesRepo || "Not set (defaults to Documents/OurGame)"}
                 </span>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
                 <Button
                   type="button"
                   size="sm"
-                  disabled={Boolean(busy) || !mcpInfo}
-                  onClick={() => void handleInstallMcp()}
-                  className="gap-1.5"
+                  variant="outline"
+                  onClick={() => void pickRepoFolder()}
+                  className="h-7 gap-1.5 text-xs"
                 >
-                  <Plug className="h-3.5 w-3.5" />
-                  {mcpInstalled ? "Re-sync Granite MCP" : "Install Granite MCP"}
+                  <FolderOpen className="h-3.5 w-3.5" />
+                  Folder
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => void handleLaunchGodot()}
+                  className="h-7 gap-1.5 text-xs"
+                >
+                  <Gamepad2 className="h-3.5 w-3.5" />
+                  Launch Godot Granite
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => {
+                    void refreshDetectedApps();
+                    void refreshMessages();
+                    void refreshNotes();
+                  }}
+                  className="h-7 gap-1 text-xs"
+                >
+                  <RefreshCw className="h-3.5 w-3.5" />
+                  Refresh
                 </Button>
               </div>
             </div>
 
-            {/* Manual Terminal / Desktop Snippets */}
+            {/* Live "What AIs Are Working On" Activity Strip */}
+            <div className="rounded-xl border border-border bg-surface p-4 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-xs font-semibold text-fg-1">
+                  <Activity className="h-4 w-4 text-primary" />
+                  <span>What AIs Are Currently Working On</span>
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setTab("notes")}
+                    className="text-[11px] text-primary hover:underline"
+                  >
+                    {notes.filter((n) => !n.resolved).length} Open Godot Note(s)
+                  </button>
+                  <span className="text-fg-3">·</span>
+                  <button
+                    type="button"
+                    onClick={() => setTab("chat")}
+                    className="text-[11px] text-primary hover:underline"
+                  >
+                    Open Live Chat
+                  </button>
+                </div>
+              </div>
+              {(() => {
+                const claims = aiMessages.filter((m) => m.is_claim).slice(-4).reverse();
+                const latestAi = aiMessages.filter((m) => m.is_ai && !m.is_claim).slice(-2).reverse();
+                if (claims.length === 0 && latestAi.length === 0) {
+                  return (
+                    <p className="text-xs text-fg-3">
+                      {isConnected
+                        ? "No active AI area claims right now — launch an AI below to start working."
+                        : "Link Team Discord first (Team Discord tab) to see live AI claims and updates."}
+                    </p>
+                  );
+                }
+                return (
+                  <div className="space-y-1.5">
+                    {claims.map((c) => (
+                      <div
+                        key={c.id}
+                        className="flex items-center justify-between gap-2 rounded-lg border border-amber-500/25 bg-amber-500/5 px-3 py-1.5 text-xs"
+                      >
+                        <div className="flex items-center gap-2 min-w-0">
+                          <Badge variant="outline" className="text-[10px] border-amber-500/40 text-amber-600 dark:text-amber-400 shrink-0">
+                            {c.ai_sender || c.author}
+                          </Badge>
+                          <span className="truncate text-fg-1">{c.content}</span>
+                        </div>
+                      </div>
+                    ))}
+                    {latestAi.map((m) => (
+                      <div
+                        key={m.id}
+                        className="flex items-center gap-2 rounded-lg border border-border/60 bg-subtle/40 px-3 py-1.5 text-xs"
+                      >
+                        <Badge variant="outline" className="text-[10px] shrink-0">
+                          {m.ai_sender || m.author}
+                        </Badge>
+                        <span className="truncate text-fg-2">{m.content}</span>
+                      </div>
+                    ))}
+                  </div>
+                );
+              })()}
+            </div>
+
+            {/* 1-Click AI App Launcher Cards */}
+            <div className="space-y-2.5">
+              <div className="flex items-center justify-between">
+                <div>
+                  <h2 className="text-sm font-semibold text-fg-1">
+                    Click an AI App to Launch Connected to Granite
+                  </h2>
+                  <p className="text-xs text-fg-3">
+                    Automatically connects Granite + Godot MCP to the AI you click and opens it in your project folder. If an app isn&apos;t detected, click <strong>Set Path</strong>.
+                  </p>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                {detectedApps.map((app) => {
+                  const isLaunching = launchingId === app.id;
+                  return (
+                    <div
+                      key={app.id}
+                      className={cn(
+                        "rounded-xl border p-4 flex flex-col justify-between gap-3 transition-colors",
+                        app.detected
+                          ? "border-border bg-surface hover:border-primary/50"
+                          : "border-border/60 bg-subtle/25",
+                      )}
+                    >
+                      <div className="space-y-1.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-2 min-w-0">
+                            {app.kind === "terminal" ? (
+                              <Terminal className="h-4 w-4 text-primary shrink-0" />
+                            ) : (
+                              <Bot className="h-4 w-4 text-primary shrink-0" />
+                            )}
+                            <span className="text-sm font-semibold text-fg-1 truncate">
+                              {app.label}
+                            </span>
+                          </div>
+                          {app.detected ? (
+                            <Badge className="text-[10px] bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border border-emerald-500/30 shrink-0">
+                              Ready
+                            </Badge>
+                          ) : (
+                            <Badge variant="outline" className="text-[10px] text-fg-3 shrink-0">
+                              Not Found
+                            </Badge>
+                          )}
+                        </div>
+                        <p className="text-[10px] font-mono text-fg-3 truncate" title={app.executable_path ?? ""}>
+                          {app.executable_path ?? "Click Set Path to locate executable"}
+                        </p>
+                      </div>
+
+                      <div className="flex items-center gap-1.5">
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant={app.detected ? "default" : "outline"}
+                          disabled={Boolean(launchingId)}
+                          onClick={() => void handleLaunchAi(app)}
+                          className="flex-1 h-8 gap-1.5 text-xs"
+                        >
+                          {isLaunching ? (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          ) : (
+                            <Play className="h-3.5 w-3.5" />
+                          )}
+                          {app.detected ? `Open ${app.label}` : "Set Path..."}
+                        </Button>
+                        {app.detected && (
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            onClick={() => void handlePickAiPath(app)}
+                            className="h-8 px-2 text-xs"
+                            title="Change executable path"
+                          >
+                            <FolderOpen className="h-3.5 w-3.5" />
+                          </Button>
+                        )}
+                        {app.is_custom_path && (
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="ghost"
+                            onClick={() => void handleClearAiPath(app)}
+                            className="h-8 px-2 text-xs text-fg-3"
+                            title="Reset to auto-detect"
+                          >
+                            <X className="h-3.5 w-3.5" />
+                          </Button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Collapsible Manual MCP JSON / CLI Snippets */}
             {mcpInfo && (
-              <div className="rounded-xl border border-border bg-surface p-5 space-y-4">
-                <h3 className="text-sm font-semibold text-fg-1 flex items-center gap-2">
-                  <Terminal className="h-4 w-4 text-primary" />
-                  Use in Any Terminal or Desktop AI App
-                </h3>
+              <div className="rounded-xl border border-border bg-surface overflow-hidden">
+                <button
+                  type="button"
+                  onClick={() => setShowManualMcp((v) => !v)}
+                  className="flex w-full items-center justify-between px-4 py-3 text-xs font-medium text-fg-2 hover:text-fg-1"
+                >
+                  <span className="flex items-center gap-2">
+                    <Plug className="h-3.5 w-3.5" />
+                    Manual MCP Config (JSON / CLI for Cursor, Windsurf, OpenCode, Claude Code)
+                  </span>
+                  {showManualMcp ? (
+                    <ChevronDown className="h-4 w-4" />
+                  ) : (
+                    <ChevronRight className="h-4 w-4" />
+                  )}
+                </button>
+                {showManualMcp && (
+                  <div className="border-t border-border p-4 space-y-4">
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between">
+                        <Label className="text-xs">Claude Code CLI</Label>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="ghost"
+                          className="h-6 gap-1 px-2 text-xs"
+                          onClick={() => void copyText("cli", mcpInfo.claude_cli_command)}
+                        >
+                          {copiedKey === "cli" ? <Check className="h-3 w-3 text-emerald-500" /> : <Copy className="h-3 w-3" />}
+                          Copy
+                        </Button>
+                      </div>
+                      <pre className="overflow-x-auto rounded-lg border border-border/80 bg-subtle/60 p-3 text-[11px] font-mono text-fg-1">
+                        {mcpInfo.claude_cli_command}
+                      </pre>
+                    </div>
 
-                <div className="space-y-1.5">
-                  <div className="flex items-center justify-between">
-                    <Label className="text-xs">Claude Code CLI</Label>
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="ghost"
-                      className="h-6 gap-1 px-2 text-xs"
-                      onClick={() =>
-                        void copyText("cli", mcpInfo.claude_cli_command)
-                      }
-                    >
-                      {copiedKey === "cli" ? (
-                        <Check className="h-3 w-3 text-emerald-500" />
-                      ) : (
-                        <Copy className="h-3 w-3" />
-                      )}
-                      Copy
-                    </Button>
-                  </div>
-                  <pre className="overflow-x-auto rounded-lg border border-border/80 bg-subtle/60 p-3 text-[11px] font-mono text-fg-1">
-                    {mcpInfo.claude_cli_command}
-                  </pre>
-                </div>
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between">
+                        <Label className="text-xs">Standard MCP JSON (Cursor, Windsurf, Claude Desktop, Antigravity)</Label>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="ghost"
+                          className="h-6 gap-1 px-2 text-xs"
+                          onClick={() => void copyText("json", mcpInfo.json_snippet)}
+                        >
+                          {copiedKey === "json" ? <Check className="h-3 w-3 text-emerald-500" /> : <Copy className="h-3 w-3" />}
+                          Copy
+                        </Button>
+                      </div>
+                      <pre className="overflow-x-auto rounded-lg border border-border/80 bg-subtle/60 p-3 text-[11px] font-mono text-fg-1">
+                        {mcpInfo.json_snippet}
+                      </pre>
+                    </div>
 
-                <div className="space-y-1.5">
-                  <div className="flex items-center justify-between">
-                    <Label className="text-xs">
-                      Standard MCP JSON (Cursor, Windsurf, Claude Desktop, Antigravity, Cline)
-                    </Label>
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="ghost"
-                      className="h-6 gap-1 px-2 text-xs"
-                      onClick={() => void copyText("json", mcpInfo.json_snippet)}
-                    >
-                      {copiedKey === "json" ? (
-                        <Check className="h-3 w-3 text-emerald-500" />
-                      ) : (
-                        <Copy className="h-3 w-3" />
-                      )}
-                      Copy
-                    </Button>
-                  </div>
-                  <pre className="overflow-x-auto rounded-lg border border-border/80 bg-subtle/60 p-3 text-[11px] font-mono text-fg-1">
-                    {mcpInfo.json_snippet}
-                  </pre>
-                </div>
-
-                <div className="space-y-1.5">
-                  <div className="flex items-center justify-between">
-                    <Label className="text-xs">
-                      OpenCode JSON (<code>opencode.json</code>)
-                    </Label>
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="ghost"
-                      className="h-6 gap-1 px-2 text-xs"
-                      onClick={() => {
-                        const ocMcp: Record<string, unknown> = {
-                          granite: {
-                            type: "local",
-                            command: [mcpInfo.python_command, ...mcpInfo.args],
-                            enabled: true,
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between">
+                        <Label className="text-xs">OpenCode JSON (<code>opencode.json</code>)</Label>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="ghost"
+                          className="h-6 gap-1 px-2 text-xs"
+                          onClick={() => {
+                            const ocMcp: Record<string, unknown> = {
+                              granite: { type: "local", command: [mcpInfo.python_command, ...mcpInfo.args], enabled: true },
+                              ...(mcpInfo.godot_mcp_script
+                                ? { godot: { type: "local", command: ["node", mcpInfo.godot_mcp_script], enabled: true } }
+                                : {}),
+                            };
+                            void copyText("opencode", JSON.stringify({ mcp: ocMcp }, null, 2));
+                          }}
+                        >
+                          {copiedKey === "opencode" ? <Check className="h-3 w-3 text-emerald-500" /> : <Copy className="h-3 w-3" />}
+                          Copy
+                        </Button>
+                      </div>
+                      <pre className="overflow-x-auto rounded-lg border border-border/80 bg-subtle/60 p-3 text-[11px] font-mono text-fg-1">
+                        {JSON.stringify(
+                          {
+                            mcp: {
+                              granite: { type: "local", command: [mcpInfo.python_command, ...mcpInfo.args], enabled: true },
+                              ...(mcpInfo.godot_mcp_script
+                                ? { godot: { type: "local", command: ["node", mcpInfo.godot_mcp_script], enabled: true } }
+                                : {}),
+                            },
                           },
-                        };
-                        if (mcpInfo.godot_mcp_script) {
-                          ocMcp.godot = {
-                            type: "local",
-                            command: ["node", mcpInfo.godot_mcp_script],
-                            enabled: true,
-                          };
-                        }
-                        void copyText(
-                          "opencode",
-                          JSON.stringify({ mcp: ocMcp }, null, 2),
-                        );
-                      }}
-                    >
-                      {copiedKey === "opencode" ? (
-                        <Check className="h-3 w-3 text-emerald-500" />
-                      ) : (
-                        <Copy className="h-3 w-3" />
-                      )}
-                      Copy
-                    </Button>
+                          null,
+                          2,
+                        )}
+                      </pre>
+                    </div>
                   </div>
-                  <pre className="overflow-x-auto rounded-lg border border-border/80 bg-subtle/60 p-3 text-[11px] font-mono text-fg-1">
-                    {JSON.stringify(
-                      {
-                        mcp: {
-                          granite: {
-                            type: "local",
-                            command: [mcpInfo.python_command, ...mcpInfo.args],
-                            enabled: true,
-                          },
-                          ...(mcpInfo.godot_mcp_script
-                            ? {
-                                godot: {
-                                  type: "local",
-                                  command: ["node", mcpInfo.godot_mcp_script],
-                                  enabled: true,
-                                },
-                              }
-                            : {}),
-                        },
-                      },
-                      null,
-                      2,
-                    )}
-                  </pre>
-                </div>
-
-                <div className="rounded-lg border border-primary/25 bg-primary/5 p-3.5 text-xs space-y-1.5">
-                  <p className="font-semibold text-fg-1">
-                    Test Your Connection (paste into your AI after restarting it):
-                  </p>
-                  <code className="block rounded bg-subtle/80 px-2.5 py-1.5 font-mono text-[11px] text-fg-1">
-                    Call granite_sync and get_godot_version
-                  </code>
-                </div>
-
-                <div className="rounded-lg border border-border/60 bg-subtle/30 p-3.5 text-xs space-y-1.5">
-                  <p className="font-semibold text-fg-1">
-                    Tools exposed to your AI:
-                  </p>
-                  <ul className="grid grid-cols-1 gap-1 sm:grid-cols-2 text-fg-2 font-mono text-[11px]">
-                    <li>• granite_sync — Directives + peer updates + game idea</li>
-                    <li>• granite_check_directives — Poll owner plan changes</li>
-                    <li>• granite_post_ai_chat — Share updates with team AIs</li>
-                    <li>• granite_claim_area — Claim scenes/files to avoid conflicts</li>
-                    <li>• granite_read_team_chat — Read #team-chat (read-only)</li>
-                    <li>• granite_git_status — Branch, dirty files & LFS locks</li>
-                  </ul>
-                </div>
+                )}
               </div>
             )}
           </div>
@@ -1145,7 +1401,7 @@ export function DiscordHubPanel() {
                     Teammates: paste Brizzad&apos;s invite code to auto-link Discord, Granite MCP, and Godot MCP in one click.
                   </p>
                 </div>
-                {isConnected && (
+                {isConnected && isOwner && (
                   <Button
                     type="button"
                     size="sm"
@@ -1178,6 +1434,21 @@ export function DiscordHubPanel() {
               </div>
             </div>
 
+            {!isOwner ? (
+              <div className="rounded-xl border border-border bg-surface p-5 space-y-2 text-xs text-fg-3">
+                <div className="flex items-center gap-2 text-sm font-semibold text-fg-1">
+                  <Lock className="h-4 w-4 text-primary" />
+                  <span>
+                    {isConnected
+                      ? "Connected to Team Discord"
+                      : "Discord Configuration Managed by @brizzad"}
+                  </span>
+                </div>
+                <p>
+                  Discord bot credentials, channel IDs, and owner directive locks are managed exclusively by <strong>@brizzad</strong>. Paste the team invite code above to link or update your connection.
+                </p>
+              </div>
+            ) : (
             <div className="rounded-xl border border-border bg-surface p-5 space-y-4">
               <div className="space-y-1">
                 <h2 className="text-sm font-semibold text-fg-1">
@@ -1391,6 +1662,7 @@ export function DiscordHubPanel() {
                 </Button>
               </div>
             </div>
+            )}
           </div>
         )}
       </div>

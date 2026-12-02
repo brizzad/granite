@@ -2025,6 +2025,9 @@ pub fn run() {
             commands::granite_notes_list,
             commands::granite_notes_add,
             commands::granite_notes_resolve,
+            commands::granite_detect_ai_apps,
+            commands::granite_launch_ai_app,
+            commands::granite_launch_godot,
             // Granite Accounts & Brizzad Permission Management
             commands::granite_account_get,
             commands::granite_permissions_load,

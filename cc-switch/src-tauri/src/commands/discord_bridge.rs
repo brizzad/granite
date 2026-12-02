@@ -1049,3 +1049,406 @@ pub async fn granite_notes_resolve(
 
     Ok(entry)
 }
+
+// ─── AI App Detection, 1-Click Launch & Godot Granite Launcher ───────────────
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DetectedAiApp {
+    pub id: String,
+    pub label: String,
+    pub kind: String, // "terminal" | "desktop"
+    pub detected: bool,
+    pub executable_path: Option<String>,
+    pub is_custom_path: bool,
+    pub mcp_app_key: Option<String>,
+}
+
+fn find_in_path(names: &[&str]) -> Option<PathBuf> {
+    let path_var = std::env::var_os("PATH")?;
+    for dir in std::env::split_paths(&path_var) {
+        for name in names {
+            let candidate = dir.join(name);
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+            #[cfg(target_os = "windows")]
+            {
+                for ext in [".exe", ".cmd", ".bat"] {
+                    let with_ext = dir.join(format!("{name}{ext}"));
+                    if with_ext.is_file() {
+                        return Some(with_ext);
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+fn detect_single_ai_app(id: &str) -> Option<PathBuf> {
+    #[cfg(target_os = "windows")]
+    let local = std::env::var("LOCALAPPDATA").unwrap_or_default();
+    #[cfg(target_os = "windows")]
+    let roaming = std::env::var("APPDATA").unwrap_or_default();
+    #[cfg(target_os = "windows")]
+    let userprofile = std::env::var("USERPROFILE").unwrap_or_default();
+
+    let (path_names, extra_paths): (&[&str], Vec<PathBuf>) = match id {
+        "opencode" => {
+            #[cfg(target_os = "windows")]
+            let extra = vec![
+                PathBuf::from(&roaming).join("npm").join("opencode.cmd"),
+                PathBuf::from(&userprofile).join(".opencode").join("bin").join("opencode.exe"),
+                PathBuf::from(&userprofile).join(".local").join("bin").join("opencode.exe"),
+            ];
+            #[cfg(not(target_os = "windows"))]
+            let extra = dirs::home_dir()
+                .map(|h| vec![h.join(".opencode/bin/opencode"), h.join(".local/bin/opencode")])
+                .unwrap_or_default();
+            (&["opencode"], extra)
+        }
+        "claude" => {
+            #[cfg(target_os = "windows")]
+            let extra = vec![
+                PathBuf::from(&roaming).join("npm").join("claude.cmd"),
+                PathBuf::from(&userprofile).join(".local").join("bin").join("claude.exe"),
+                PathBuf::from(&local).join("Programs").join("claude-code").join("claude.exe"),
+            ];
+            #[cfg(not(target_os = "windows"))]
+            let extra = dirs::home_dir()
+                .map(|h| vec![h.join(".local/bin/claude"), h.join(".claude/local/claude")])
+                .unwrap_or_default();
+            (&["claude"], extra)
+        }
+        "codex" => {
+            #[cfg(target_os = "windows")]
+            let extra = vec![
+                PathBuf::from(&roaming).join("npm").join("codex.cmd"),
+                PathBuf::from(&userprofile).join(".local").join("bin").join("codex.exe"),
+            ];
+            #[cfg(not(target_os = "windows"))]
+            let extra = dirs::home_dir()
+                .map(|h| vec![h.join(".local/bin/codex")])
+                .unwrap_or_default();
+            (&["codex"], extra)
+        }
+        "gemini" => {
+            #[cfg(target_os = "windows")]
+            let extra = vec![PathBuf::from(&roaming).join("npm").join("gemini.cmd")];
+            #[cfg(not(target_os = "windows"))]
+            let extra = dirs::home_dir()
+                .map(|h| vec![h.join(".local/bin/gemini")])
+                .unwrap_or_default();
+            (&["gemini"], extra)
+        }
+        "cursor" => {
+            #[cfg(target_os = "windows")]
+            let extra = vec![
+                PathBuf::from(&local).join("Programs").join("cursor").join("Cursor.exe"),
+            ];
+            #[cfg(not(target_os = "windows"))]
+            let extra = vec![PathBuf::from("/usr/bin/cursor")];
+            (&["cursor"], extra)
+        }
+        "windsurf" => {
+            #[cfg(target_os = "windows")]
+            let extra = vec![
+                PathBuf::from(&local).join("Programs").join("Windsurf").join("Windsurf.exe"),
+            ];
+            #[cfg(not(target_os = "windows"))]
+            let extra = vec![PathBuf::from("/usr/bin/windsurf")];
+            (&["windsurf"], extra)
+        }
+        "agy" => {
+            #[cfg(target_os = "windows")]
+            let extra = vec![
+                PathBuf::from(&local).join("Programs").join("antigravity").join("Antigravity.exe"),
+                PathBuf::from(&userprofile).join(".local").join("bin").join("agy.exe"),
+            ];
+            #[cfg(not(target_os = "windows"))]
+            let extra = dirs::home_dir()
+                .map(|h| vec![h.join(".local/bin/agy"), PathBuf::from("/usr/bin/antigravity")])
+                .unwrap_or_default();
+            (&["agy", "antigravity"], extra)
+        }
+        "claude-desktop" => {
+            #[cfg(target_os = "windows")]
+            let extra = vec![
+                PathBuf::from(&local).join("AnthropicClaude").join("claude.exe"),
+                PathBuf::from(&local).join("Programs").join("Claude").join("Claude.exe"),
+            ];
+            #[cfg(not(target_os = "windows"))]
+            let extra = vec![PathBuf::from("/usr/bin/claude-desktop")];
+            (&["claude-desktop"], extra)
+        }
+        _ => (&[], Vec::new()),
+    };
+
+    if let Some(found) = find_in_path(path_names) {
+        return Some(found);
+    }
+    for p in extra_paths {
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    None
+}
+
+fn find_bundled_godot_binary() -> Option<PathBuf> {
+    if let Ok(env_p) = std::env::var("GRANITE_GODOT_PATH") {
+        let p = PathBuf::from(env_p.trim());
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        for ancestor in exe.ancestors().skip(1).take(5) {
+            let gdir = ancestor.join("godot-granite");
+            for sub in [gdir.clone(), gdir.join("bin")] {
+                if let Ok(entries) = std::fs::read_dir(&sub) {
+                    for entry in entries.flatten() {
+                        let p = entry.path();
+                        let name = p
+                            .file_name()
+                            .and_then(|n| n.to_str())
+                            .unwrap_or("")
+                            .to_lowercase();
+                        if !name.starts_with("godot")
+                            || name.contains("console")
+                            || name.ends_with(".pdb")
+                            || name.ends_with(".debugsymbols")
+                        {
+                            continue;
+                        }
+                        #[cfg(target_os = "windows")]
+                        if !name.ends_with(".exe") {
+                            continue;
+                        }
+                        if p.is_file() {
+                            return Some(p);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+fn resolve_launch_project_dir(project_dir: Option<String>) -> PathBuf {
+    if let Some(raw) = project_dir {
+        let p = PathBuf::from(raw.trim());
+        if p.is_dir() {
+            return p;
+        }
+    }
+    if let Ok(cfg) = load_discord_config_raw() {
+        let p = PathBuf::from(cfg.default_repo_path.trim());
+        if p.is_dir() {
+            return p;
+        }
+    }
+    if let Some(docs) = dirs::document_dir() {
+        for name in ["OurGame", "our-game"] {
+            let p = docs.join(name);
+            if p.is_dir() {
+                return p;
+            }
+        }
+    }
+    dirs::home_dir().unwrap_or_else(|| PathBuf::from("."))
+}
+
+#[tauri::command]
+pub async fn granite_detect_ai_apps(
+    custom_paths: Option<std::collections::HashMap<String, String>>,
+) -> Result<Vec<DetectedAiApp>, String> {
+    let custom = custom_paths.unwrap_or_default();
+    let specs: &[(&str, &str, &str, Option<&str>)] = &[
+        ("opencode", "OpenCode", "terminal", Some("opencode")),
+        ("claude", "Claude Code", "terminal", Some("claude")),
+        ("codex", "Codex CLI", "terminal", Some("codex")),
+        ("gemini", "Gemini CLI", "terminal", Some("gemini")),
+        ("cursor", "Cursor", "desktop", None),
+        ("windsurf", "Windsurf", "desktop", None),
+        ("agy", "Antigravity", "desktop", Some("agy")),
+        ("claude-desktop", "Claude Desktop", "desktop", Some("claude-desktop")),
+    ];
+
+    let mut out = Vec::with_capacity(specs.len());
+    for &(id, label, kind, mcp_key) in specs {
+        if let Some(cp) = custom.get(id).map(|s| s.trim()).filter(|s| !s.is_empty()) {
+            let p = PathBuf::from(cp);
+            if p.is_file() {
+                out.push(DetectedAiApp {
+                    id: id.to_string(),
+                    label: label.to_string(),
+                    kind: kind.to_string(),
+                    detected: true,
+                    executable_path: Some(cp.to_string()),
+                    is_custom_path: true,
+                    mcp_app_key: mcp_key.map(String::from),
+                });
+                continue;
+            }
+        }
+        let auto = detect_single_ai_app(id);
+        out.push(DetectedAiApp {
+            id: id.to_string(),
+            label: label.to_string(),
+            kind: kind.to_string(),
+            detected: auto.is_some(),
+            executable_path: auto.map(|p| p.to_string_lossy().to_string()),
+            is_custom_path: false,
+            mcp_app_key: mcp_key.map(String::from),
+        });
+    }
+    Ok(out)
+}
+
+#[tauri::command]
+pub async fn granite_launch_ai_app(
+    app_id: String,
+    executable_path: Option<String>,
+    project_dir: Option<String>,
+) -> Result<String, String> {
+    let exe = executable_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .filter(|p| p.is_file())
+        .or_else(|| detect_single_ai_app(&app_id))
+        .ok_or_else(|| {
+            format!(
+                "Could not find `{app_id}` automatically. Click 'Set Path...' on its card to choose the executable."
+            )
+        })?;
+
+    let dir = resolve_launch_project_dir(project_dir);
+    let is_terminal = matches!(app_id.as_str(), "opencode" | "claude" | "codex" | "gemini");
+    let py = python_cmd_name();
+    let godot_bin = find_bundled_godot_binary();
+
+    let exe_str = exe.to_string_lossy().to_string();
+    let dir_str = dir.to_string_lossy().to_string();
+
+    #[cfg(target_os = "windows")]
+    {
+        if is_terminal {
+            // Prefer Windows Terminal if available, otherwise standard cmd.exe window
+            let mut cmd = if find_in_path(&["wt"]).is_some() {
+                let mut c = std::process::Command::new("wt.exe");
+                c.args(["-d", &dir_str, "cmd.exe", "/K", &format!("\"{exe_str}\"")]);
+                c
+            } else {
+                let mut c = std::process::Command::new("cmd.exe");
+                c.args([
+                    "/C",
+                    "start",
+                    &format!("Granite AI — {app_id}"),
+                    "/D",
+                    &dir_str,
+                    "cmd.exe",
+                    "/K",
+                    &format!("\"{exe_str}\""),
+                ]);
+                c
+            };
+            cmd.env("GRANITE_REPO_PATH", &dir_str)
+                .env("GRANITE_PYTHON", &py);
+            if let Some(ref g) = godot_bin {
+                cmd.env("GRANITE_GODOT_PATH", g);
+            }
+            cmd.spawn()
+                .map_err(|e| format!("Failed to launch {app_id}: {e}"))?;
+        } else {
+            let mut cmd = std::process::Command::new(&exe);
+            if app_id != "claude-desktop" {
+                cmd.arg(&dir_str);
+            }
+            cmd.current_dir(&dir)
+                .env("GRANITE_REPO_PATH", &dir_str)
+                .env("GRANITE_PYTHON", &py);
+            if let Some(ref g) = godot_bin {
+                cmd.env("GRANITE_GODOT_PATH", g);
+            }
+            cmd.spawn()
+                .map_err(|e| format!("Failed to launch {app_id}: {e}"))?;
+        }
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        if is_terminal {
+            let terminals: &[(&str, Vec<String>)] = &[
+                ("kitty", vec!["--directory".into(), dir_str.clone(), exe_str.clone()]),
+                ("alacritty", vec!["--working-directory".into(), dir_str.clone(), "-e".into(), exe_str.clone()]),
+                ("ghostty", vec![format!("--working-directory={dir_str}"), "-e".into(), exe_str.clone()]),
+                ("wezterm", vec!["start".into(), "--cwd".into(), dir_str.clone(), "--".into(), exe_str.clone()]),
+                ("gnome-terminal", vec![format!("--working-directory={dir_str}"), "--".into(), exe_str.clone()]),
+                ("konsole", vec!["--workdir".into(), dir_str.clone(), "-e".into(), exe_str.clone()]),
+                ("x-terminal-emulator", vec!["-e".into(), exe_str.clone()]),
+            ];
+            let mut launched = false;
+            for (term, targs) in terminals {
+                if find_in_path(&[term]).is_some() {
+                    let mut cmd = std::process::Command::new(term);
+                    cmd.args(targs)
+                        .current_dir(&dir)
+                        .env("GRANITE_REPO_PATH", &dir_str)
+                        .env("GRANITE_PYTHON", &py);
+                    if let Some(ref g) = godot_bin {
+                        cmd.env("GRANITE_GODOT_PATH", g);
+                    }
+                    if cmd.spawn().is_ok() {
+                        launched = true;
+                        break;
+                    }
+                }
+            }
+            if !launched {
+                return Err(format!(
+                    "No supported terminal emulator found to launch `{app_id}`. Run `{exe_str}` in `{dir_str}`."
+                ));
+            }
+        } else {
+            let mut cmd = std::process::Command::new(&exe);
+            if app_id != "claude-desktop" {
+                cmd.arg(&dir_str);
+            }
+            cmd.current_dir(&dir)
+                .env("GRANITE_REPO_PATH", &dir_str)
+                .env("GRANITE_PYTHON", &py);
+            if let Some(ref g) = godot_bin {
+                cmd.env("GRANITE_GODOT_PATH", g);
+            }
+            cmd.spawn()
+                .map_err(|e| format!("Failed to launch {app_id}: {e}"))?;
+        }
+    }
+
+    Ok(format!("Launched {app_id} in {dir_str}"))
+}
+
+#[tauri::command]
+pub async fn granite_launch_godot(project_dir: Option<String>) -> Result<String, String> {
+    let exe = find_bundled_godot_binary().ok_or_else(|| {
+        "Godot Granite Edition binary was not found alongside Granite. Run `granite-update` to install/repair it."
+            .to_string()
+    })?;
+    let dir = resolve_launch_project_dir(project_dir);
+    let mut cmd = std::process::Command::new(&exe);
+    if dir.join("project.godot").is_file() {
+        cmd.args(["--path", &dir.to_string_lossy(), "--editor"]);
+    } else {
+        cmd.arg("--project-manager");
+    }
+    if let Some(parent) = exe.parent() {
+        cmd.current_dir(parent);
+    }
+    cmd.spawn()
+        .map_err(|e| format!("Failed to launch Godot Granite Edition: {e}"))?;
+    Ok(format!("Launched Godot Granite Edition ({})", exe.display()))
+}

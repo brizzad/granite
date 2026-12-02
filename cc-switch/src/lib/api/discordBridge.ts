@@ -76,6 +76,16 @@ export interface GraniteNote {
   resolution_note: string | null;
 }
 
+export interface DetectedAiApp {
+  id: string;
+  label: string;
+  kind: "terminal" | "desktop";
+  detected: boolean;
+  executable_path: string | null;
+  is_custom_path: boolean;
+  mcp_app_key: string | null;
+}
+
 export const discordBridgeApi = {
   getConfig: () => invoke<DiscordConfigPublic>("granite_discord_get_config"),
 
@@ -172,5 +182,26 @@ export const discordBridgeApi = {
       resolved: params.resolved,
       resolutionNote: params.resolutionNote?.trim() || null,
       resolver: params.resolver || null,
+    }),
+
+  detectAiApps: (customPaths?: Record<string, string>) =>
+    invoke<DetectedAiApp[]>("granite_detect_ai_apps", {
+      customPaths: customPaths ?? null,
+    }),
+
+  launchAiApp: (params: {
+    appId: string;
+    executablePath?: string | null;
+    projectDir?: string | null;
+  }) =>
+    invoke<string>("granite_launch_ai_app", {
+      appId: params.appId,
+      executablePath: params.executablePath ?? null,
+      projectDir: params.projectDir ?? null,
+    }),
+
+  launchGodot: (projectDir?: string | null) =>
+    invoke<string>("granite_launch_godot", {
+      projectDir: projectDir ?? null,
     }),
 };
