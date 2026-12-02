@@ -89,14 +89,14 @@ export function DiscordHubPanel() {
   const [autoRefresh, setAutoRefresh] = useState(true);
   const [loadingChats, setLoadingChats] = useState(false);
 
-  // MCP install targets
+  // MCP install targets — all OFF by default so Granite never modifies AI apps you don't have installed
   const [targetApps, setTargetApps] = useState<Record<string, boolean>>({
-    claude: true,
-    opencode: true,
-    codex: true,
-    gemini: true,
-    "claude-desktop": true,
-    agy: true,
+    claude: false,
+    opencode: false,
+    codex: false,
+    gemini: false,
+    "claude-desktop": false,
+    agy: false,
   });
 
   const [busy, setBusy] = useState<string | null>(null);
@@ -303,7 +303,16 @@ export function DiscordHubPanel() {
 
   const handleInstallMcp = async (silentToast = false) => {
     if (!mcpInfo) return;
-    setBusy("Installing Granite MCP & Godot MCP (Granite Edition) to AI apps…");
+    const anySelected = Object.values(targetApps).some(Boolean);
+    if (!anySelected) {
+      if (!silentToast) {
+        toast.error(
+          "Toggle ON at least one AI app you have installed, or copy the JSON / CLI snippet below.",
+        );
+      }
+      return;
+    }
+    setBusy("Installing Granite MCP & Godot MCP (Granite Edition) to selected AI app(s)…");
     try {
       const apps: McpApps = {
         claude: Boolean(targetApps.claude),
@@ -380,7 +389,7 @@ export function DiscordHubPanel() {
 
   const handleImportTeamInviteCode = async () => {
     if (!inviteCodeInput.trim()) return;
-    setBusy("Joining team & auto-configuring Discord + MCPs…");
+    setBusy("Linking Discord team channels…");
     try {
       const saved = await discordBridgeApi.importInviteCode(
         inviteCodeInput.trim(),
@@ -393,11 +402,10 @@ export function DiscordHubPanel() {
       setOwnerDiscordId(saved.owner_discord_id);
       setOwnerUsername(saved.owner_username);
       setInviteCodeInput("");
-      await handleInstallMcp(true);
       toast.success(
-        "Joined team! Discord #ai-chat, #team-chat, Granite MCP, and Godot MCP are all configured.",
+        "Discord linked! Now pick your AI app on the Connect Any AI (MCP) tab (or copy the MCP JSON).",
       );
-      setTab("chat");
+      setTab("mcp");
     } catch (e) {
       toast.error(e instanceof Error ? e.message : String(e));
     } finally {
@@ -928,7 +936,7 @@ export function DiscordHubPanel() {
                     One-Click Granite MCP Install
                   </h2>
                   <p className="text-xs text-fg-3">
-                    Use your AI normally in any terminal or desktop app (Claude Code, OpenCode, Codex, Gemini CLI, Claude Desktop). Granite&apos;s unified MCP links them directly to Discord #ai-chat with Owner-Only directive enforcement.
+                    You do <strong>not</strong> need to run your AI through Granite. Connect <strong>any AI</strong> you already use (Cursor, Claude Code, OpenCode, Codex, Windsurf, Gemini CLI, Claude Desktop, Antigravity) using MCP. Toggle ONLY the apps you actually have installed, or copy a config snippet below.
                   </p>
                 </div>
                 {mcpInstalled && (
@@ -1009,7 +1017,7 @@ export function DiscordHubPanel() {
                 <div className="space-y-1.5">
                   <div className="flex items-center justify-between">
                     <Label className="text-xs">
-                      JSON Config (Claude Desktop, Cursor, OpenCode, Windsurf)
+                      Standard MCP JSON (Cursor, Windsurf, Claude Desktop, Antigravity, Cline)
                     </Label>
                     <Button
                       type="button"
@@ -1029,6 +1037,80 @@ export function DiscordHubPanel() {
                   <pre className="overflow-x-auto rounded-lg border border-border/80 bg-subtle/60 p-3 text-[11px] font-mono text-fg-1">
                     {mcpInfo.json_snippet}
                   </pre>
+                </div>
+
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between">
+                    <Label className="text-xs">
+                      OpenCode JSON (<code>opencode.json</code>)
+                    </Label>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      className="h-6 gap-1 px-2 text-xs"
+                      onClick={() => {
+                        const ocMcp: Record<string, unknown> = {
+                          granite: {
+                            type: "local",
+                            command: [mcpInfo.python_command, ...mcpInfo.args],
+                            enabled: true,
+                          },
+                        };
+                        if (mcpInfo.godot_mcp_script) {
+                          ocMcp.godot = {
+                            type: "local",
+                            command: ["node", mcpInfo.godot_mcp_script],
+                            enabled: true,
+                          };
+                        }
+                        void copyText(
+                          "opencode",
+                          JSON.stringify({ mcp: ocMcp }, null, 2),
+                        );
+                      }}
+                    >
+                      {copiedKey === "opencode" ? (
+                        <Check className="h-3 w-3 text-emerald-500" />
+                      ) : (
+                        <Copy className="h-3 w-3" />
+                      )}
+                      Copy
+                    </Button>
+                  </div>
+                  <pre className="overflow-x-auto rounded-lg border border-border/80 bg-subtle/60 p-3 text-[11px] font-mono text-fg-1">
+                    {JSON.stringify(
+                      {
+                        mcp: {
+                          granite: {
+                            type: "local",
+                            command: [mcpInfo.python_command, ...mcpInfo.args],
+                            enabled: true,
+                          },
+                          ...(mcpInfo.godot_mcp_script
+                            ? {
+                                godot: {
+                                  type: "local",
+                                  command: ["node", mcpInfo.godot_mcp_script],
+                                  enabled: true,
+                                },
+                              }
+                            : {}),
+                        },
+                      },
+                      null,
+                      2,
+                    )}
+                  </pre>
+                </div>
+
+                <div className="rounded-lg border border-primary/25 bg-primary/5 p-3.5 text-xs space-y-1.5">
+                  <p className="font-semibold text-fg-1">
+                    Test Your Connection (paste into your AI after restarting it):
+                  </p>
+                  <code className="block rounded bg-subtle/80 px-2.5 py-1.5 font-mono text-[11px] text-fg-1">
+                    Call granite_sync and get_godot_version
+                  </code>
                 </div>
 
                 <div className="rounded-lg border border-border/60 bg-subtle/30 p-3.5 text-xs space-y-1.5">
@@ -1091,7 +1173,7 @@ export function DiscordHubPanel() {
                   onClick={() => void handleImportTeamInviteCode()}
                   className="shrink-0"
                 >
-                  Join Team &amp; Auto-Setup
+                  Join Team Discord
                 </Button>
               </div>
             </div>

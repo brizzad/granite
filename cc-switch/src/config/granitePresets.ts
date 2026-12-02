@@ -97,14 +97,14 @@ export interface ApplyPresetResult {
 }
 
 const DEFAULT_APPS: McpApps = {
-  claude: true,
+  claude: false,
   "claude-desktop": false,
-  codex: true,
+  codex: false,
   gemini: false,
   opencode: true,
   openclaw: false,
   hermes: false,
-  agy: true,
+  agy: false,
 };
 
 /**

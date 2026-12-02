@@ -61,11 +61,11 @@ export function McpBrowserPanel() {
   const [envValues, setEnvValues] = useState<Record<string, string>>({});
   const [extraArg, setExtraArg] = useState("");
   const [selectedApps, setSelectedApps] = useState<Record<string, boolean>>({
-    claude: true,
-    agy: true,
-    codex: true,
-    gemini: true,
-    opencode: true,
+    claude: false,
+    agy: false,
+    codex: false,
+    gemini: false,
+    opencode: false,
     "claude-desktop": false,
   });
 
@@ -134,6 +134,12 @@ export function McpBrowserPanel() {
         ...(customEnv ?? {}),
       };
       const appsState = appsOverride ?? selectedApps;
+      if (!Object.values(appsState).some(Boolean)) {
+        toast.error(
+          "Toggle ON at least one AI app you have installed before installing.",
+        );
+        return;
+      }
       const apps: McpApps = {
         claude: Boolean(appsState.claude),
         "claude-desktop": Boolean(appsState["claude-desktop"]),

@@ -25,8 +25,6 @@ import {
 import {
   GRANITE_GAME_ORCH_MODEL,
   GRANITE_NVIDIA_PROVIDER_ID,
-  GRANITE_STACK_PRESETS,
-  applyGranitePreset,
   setupGodotGameTeam,
 } from "@/config/granitePresets";
 import { discordBridgeApi, type DiscordConfigPublic } from "@/lib/api/discordBridge";
@@ -303,14 +301,6 @@ export function ProjectsPanel({ onNavigate }: ProjectsPanelProps) {
 
     setBusy("Launching OpenCode GLM-5.3-Flash on OurGame…");
     try {
-      // Ensure Godot MCPs & OpenCode config are applied
-      const preset = GRANITE_STACK_PRESETS[0];
-      if (preset) {
-        await applyGranitePreset(preset, { skipOrchConfig: true }).catch(
-          () => undefined,
-        );
-      }
-
       // Build context-rich prompt with Admin Game Idea, AI File Scope, and Live AI Group Chat
       const parts: string[] = [
         `Target Project: ${selected.name} (${selected.engine})`,
@@ -615,6 +605,32 @@ export function ProjectsPanel({ onNavigate }: ProjectsPanelProps) {
                   {selected.localPath}
                 </p>
               )}
+            </div>
+
+            {/* Recommended Workflow: Use Any External AI via MCP (No Built-In AI Required) */}
+            <div className="rounded-xl border border-primary/30 bg-primary/5 p-4 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Plug className="h-4 w-4 text-primary shrink-0" />
+                  <div>
+                    <h3 className="text-xs font-semibold text-fg-1">
+                      Recommended: Use Any AI You Want via Granite MCP
+                    </h3>
+                    <p className="text-[11px] text-fg-3">
+                      You don&apos;t have to prompt inside Granite. Open your favorite AI (Cursor, Claude Code, Codex, OpenCode, Windsurf, Antigravity) in this project folder with Granite MCP connected.
+                    </p>
+                  </div>
+                </div>
+                <Button
+                  type="button"
+                  size="sm"
+                  onClick={() => onNavigate("discordHub")}
+                  className="h-8 gap-1.5 text-xs shrink-0"
+                >
+                  <Plug className="h-3.5 w-3.5" />
+                  Connect Any AI (MCP)
+                </Button>
+              </div>
             </div>
 
             {/* Simple OpenCode Connect / Disconnect Card */}

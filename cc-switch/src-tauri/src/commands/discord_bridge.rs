@@ -373,12 +373,49 @@ fn find_granite_mcp_script(app: &tauri::AppHandle) -> PathBuf {
 
 fn python_cmd_name() -> String {
     if let Ok(custom) = std::env::var("GRANITE_PYTHON") {
-        if !custom.trim().is_empty() {
-            return custom.trim().to_string();
+        let trimmed = custom.trim();
+        if !trimmed.is_empty() && !trimmed.to_lowercase().contains("windowsapps") {
+            return trimmed.to_string();
         }
     }
     #[cfg(target_os = "windows")]
     {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
+        for (prog, args) in [
+            ("python", vec!["-c", "import sys; print(sys.executable)"]),
+            ("py", vec!["-3", "-c", "import sys; print(sys.executable)"]),
+        ] {
+            if let Ok(out) = std::process::Command::new(prog)
+                .args(args)
+                .creation_flags(CREATE_NO_WINDOW)
+                .output()
+            {
+                if out.status.success() {
+                    let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                    if !s.is_empty()
+                        && !s.to_lowercase().contains("windowsapps")
+                        && Path::new(&s).is_file()
+                    {
+                        return s;
+                    }
+                }
+            }
+        }
+        if let Ok(local) = std::env::var("LOCALAPPDATA") {
+            let py_root = Path::new(&local).join("Programs").join("Python");
+            if let Ok(entries) = std::fs::read_dir(py_root) {
+                let mut candidates: Vec<PathBuf> = entries
+                    .flatten()
+                    .map(|e| e.path().join("python.exe"))
+                    .filter(|p| p.is_file())
+                    .collect();
+                candidates.sort();
+                if let Some(best) = candidates.pop() {
+                    return best.to_string_lossy().to_string();
+                }
+            }
+        }
         "python".to_string()
     }
     #[cfg(not(target_os = "windows"))]
@@ -690,7 +727,13 @@ pub async fn granite_mcp_get_info(app: tauri::AppHandle) -> Result<GraniteMcpInf
     }))
     .unwrap_or_default();
 
-    let claude_cli_command = format!("claude mcp add granite -- {py} \"{script_str}\"");
+    let claude_cli_command = if let Some(ref gmcp) = godot_mcp_script {
+        format!(
+            "claude mcp add granite -- \"{py}\" \"{script_str}\"\nclaude mcp add godot -- node \"{gmcp}\""
+        )
+    } else {
+        format!("claude mcp add granite -- \"{py}\" \"{script_str}\"")
+    };
 
     Ok(GraniteMcpInfo {
         python_command: py,
