@@ -243,6 +243,84 @@ pub fn spawn_background_loop(app: AppHandle) {
     });
 }
 
+fn granite_cfg_dir() -> Option<std::path::PathBuf> {
+    dirs::config_dir()
+        .or_else(dirs::home_dir)
+        .map(|b| b.join("granite"))
+}
+
+fn reset_all_granite_configs() {
+    if let Some(gdir) = granite_cfg_dir() {
+        let _ = std::fs::create_dir_all(&gdir);
+        if let Ok(entries) = std::fs::read_dir(&gdir) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.extension().and_then(|e| e.to_str()) == Some("json") {
+                    let _ = std::fs::remove_file(&path);
+                }
+            }
+        }
+        let _ = std::fs::write(gdir.join(".auto-update-reset-ui"), "1");
+    }
+    if let Some(home) = dirs::home_dir() {
+        let _ = std::fs::remove_file(home.join(".clover-orchestrate").join("config.json"));
+        let _ = std::fs::remove_file(home.join(".cc-switch").join("settings.json"));
+    }
+}
+
+/// Called right before installing an auto-update so the updated app starts with clean configs.
+pub fn mark_auto_update_reset() {
+    if let Some(gdir) = granite_cfg_dir() {
+        let _ = std::fs::create_dir_all(&gdir);
+        let _ = std::fs::write(gdir.join(".auto-update-reset"), "1");
+    }
+    reset_all_granite_configs();
+}
+
+/// Called at startup before settings/DB load: resets configs if coming from an auto-update
+/// or upgrading from an older Granite version (< current_version).
+pub fn maybe_reset_config_on_startup(current_version: &str) {
+    let Some(gdir) = granite_cfg_dir() else {
+        return;
+    };
+    let _ = std::fs::create_dir_all(&gdir);
+    let marker = gdir.join(".auto-update-reset");
+    let ver_file = gdir.join(".last-version");
+    let last_ver = std::fs::read_to_string(&ver_file)
+        .ok()
+        .map(|s| s.trim().to_string())
+        .unwrap_or_default();
+
+    let had_prior_config = dirs::home_dir()
+        .map(|h| {
+            h.join(".cc-switch").join("settings.json").is_file()
+                || h.join(".clover-orchestrate").join("config.json").is_file()
+        })
+        .unwrap_or(false)
+        || gdir.join("github-auth.json").is_file()
+        || gdir.join("discord.json").is_file();
+
+    let updated_from_older = had_prior_config && !last_ver.eq_ignore_ascii_case(current_version);
+
+    if marker.is_file() || updated_from_older {
+        let _ = std::fs::remove_file(&marker);
+        reset_all_granite_configs();
+    }
+    let _ = std::fs::write(&ver_file, current_version);
+}
+
+pub fn consume_auto_update_ui_reset() -> bool {
+    let Some(gdir) = granite_cfg_dir() else {
+        return false;
+    };
+    let ui_marker = gdir.join(".auto-update-reset-ui");
+    if ui_marker.is_file() {
+        let _ = std::fs::remove_file(&ui_marker);
+        return true;
+    }
+    false
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

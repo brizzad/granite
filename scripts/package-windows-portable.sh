@@ -2,7 +2,7 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-VERSION="2.0.0"
+VERSION="2.0.1"
 OUT_NAME="Granite-v${VERSION}-Windows-Portable"
 OUT_DIR="$ROOT_DIR/dist-windows/$OUT_NAME"
 ZIP_PATH="$ROOT_DIR/dist-windows/${OUT_NAME}.zip"
@@ -69,9 +69,9 @@ exit /b 0
 EOF
 
 # 5. Super-short START-HERE.txt
-cat <<'EOF' > "$OUT_DIR/START-HERE.txt"
+cat <<EOF > "$OUT_DIR/START-HERE.txt"
 ============================================================
-  GRANITE v2.0.0 — PORTABLE WINDOWS EDITION
+  GRANITE v${VERSION} — PORTABLE WINDOWS EDITION
 ============================================================
 
 3 STEPS TO START (NO INSTALLER NEEDED):

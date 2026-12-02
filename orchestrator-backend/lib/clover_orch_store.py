@@ -16,7 +16,7 @@ import clovercommon as c
 ORCH_AGENTS = ("claude", "codex", "antigravity", "opencode")
 
 DEFAULT_CONFIG: dict[str, Any] = {
-    "team_mode": True,              # True = Leaders & Workers; False = Normal single-agent mode
+    "team_mode": False,             # False = Normal single-agent mode (agent command system off by default)
     "priority": [{"agent": a, "model": None} for a in ORCH_AGENTS],
     "worker_pool": list(ORCH_AGENTS),
     "autonomy": "semi",             # manual | semi | full

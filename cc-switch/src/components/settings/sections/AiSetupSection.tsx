@@ -475,7 +475,7 @@ export function AiTeamBoard({
   onConfigSaved,
   reloadNonce = 0,
 }: AiTeamBoardProps) {
-  const [teamMode, setTeamMode] = useState(true);
+  const [teamMode, setTeamMode] = useState(false);
   const [leaders, setLeaders] = useState<Candidate[]>([
     {
       agent: "opencode",

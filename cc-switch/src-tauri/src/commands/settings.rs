@@ -416,6 +416,7 @@ async fn install_and_restart(
     bytes: Vec<u8>,
 ) -> Result<bool, String> {
     log::info!("开始安装应用更新: {}", update.version);
+    crate::app_update::mark_auto_update_reset();
 
     #[cfg(target_os = "windows")]
     {
@@ -450,6 +451,11 @@ async fn install_and_restart(
         tokio::time::sleep(tokio::time::Duration::from_millis(100)).await;
         crate::restart_process(&app);
     }
+}
+
+#[tauri::command]
+pub fn granite_consume_auto_update_reset() -> bool {
+    crate::app_update::consume_auto_update_ui_reset()
 }
 
 /// 自动更新的状态：能不能自动安装、是否在下载、已下好待装的版本。

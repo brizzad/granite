@@ -244,6 +244,22 @@ function App() {
   const [activeApp, setActiveApp] = useState<AppId>(getInitialApp);
   const sharedFeatureApp = sharedFeatureAppOf(activeApp);
   const [currentView, setCurrentView] = useState<View>(readStoredView);
+
+  // If the app just auto-updated, wipe stale localStorage and land cleanly on Home
+  useEffect(() => {
+    invoke<boolean>("granite_consume_auto_update_reset")
+      .then((shouldReset) => {
+        if (shouldReset) {
+          try {
+            localStorage.clear();
+          } catch {
+            // ignore storage errors
+          }
+          setCurrentView("projects");
+        }
+      })
+      .catch(() => undefined);
+  }, []);
   const [orchNewProjectNonce, setOrchNewProjectNonce] = useState(0);
   const [orchInitialGoal, setOrchInitialGoal] = useState("");
   const [settingsSection, setSettingsSection] =

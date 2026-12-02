@@ -468,6 +468,8 @@ fn handle_second_instance(app: &tauri::AppHandle, args: Vec<String>) {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // Reset stale configs automatically when upgraded via auto-updater
+    app_update::maybe_reset_config_on_startup("2.0.1");
     // 设置 panic hook，在应用崩溃时记录日志到 <app_config_dir>/crash.log（默认 ~/.cc-switch/crash.log）
     panic_hook::setup_panic_hook();
 
@@ -2028,6 +2030,7 @@ pub fn run() {
             commands::granite_permissions_load,
             commands::granite_permissions_save,
             commands::granite_lookup_github_user,
+            commands::granite_consume_auto_update_reset,
             commands::delete_daily_memory_file,
             commands::search_daily_memory_files,
             commands::open_workspace_directory,
