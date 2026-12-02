@@ -5,6 +5,7 @@ import {
   type CuratedSkillRepo,
 } from "@/config/claudeSkillCatalog";
 import { mcpApi } from "@/lib/api/mcp";
+import { discordBridgeApi } from "@/lib/api/discordBridge";
 import { providersApi } from "@/lib/api/providers";
 import { skillsApi } from "@/lib/api/skills";
 import { leafOrchApi } from "@/lib/api/leaf";
@@ -38,7 +39,7 @@ export const GRANITE_STACK_PRESETS: GraniteStackPreset[] = [
     tagline: "Godot MCP + Context7 Docs + Memory + OpenCode GLM-5.3-Flash",
     description:
       "Sets up Godot Engine MCP, Context7 live Godot 4 docs, Sequential Thinking, Knowledge Graph Memory, and Git Local for OpenCode, and tunes the Orchestrator for NVIDIA GLM-5.3-Flash.",
-    mcpIds: ["godot", "context7", "sequential-thinking", "memory", "git"],
+    mcpIds: ["granite", "godot", "context7", "sequential-thinking", "memory", "git"],
     skillRepoKeys: [
       "karanb192/awesome-claude-skills",
       "VoltAgent/awesome-agent-skills",
@@ -57,7 +58,7 @@ export const GRANITE_STACK_PRESETS: GraniteStackPreset[] = [
     tagline: "Godot MCP + Blender 3D MCP + Memory + Docs",
     description:
       "Adds Blender 3D MCP alongside Godot Engine MCP, persistent Memory, and Context7 Docs so OpenCode can model 3D assets and drop them straight into your Godot scenes.",
-    mcpIds: ["godot", "blender", "context7", "memory", "sequential-thinking"],
+    mcpIds: ["granite", "godot", "blender", "context7", "memory", "sequential-thinking"],
     skillRepoKeys: [
       "karanb192/awesome-claude-skills",
       "VoltAgent/awesome-agent-skills",
@@ -76,7 +77,7 @@ export const GRANITE_STACK_PRESETS: GraniteStackPreset[] = [
     tagline: "Git Local + Context7 + Web Fetch + Memory",
     description:
       "Lightweight stack for teammates focusing on GDScript gameplay, UI, or level design with clean Git worktrees and live Godot 4 docs.",
-    mcpIds: ["godot", "git", "context7", "fetch", "memory"],
+    mcpIds: ["granite", "godot", "git", "context7", "fetch", "memory"],
     skillRepoKeys: ["karanb192/awesome-claude-skills"],
     orchConfig: {
       priority: GRANITE_GAME_ORCH_MODEL,
@@ -122,9 +123,10 @@ export async function applyGranitePreset(
     errors: [],
   };
 
-  const existingMcps: McpServersMap = await mcpApi
-    .getAllServers()
-    .catch(() => ({}) as McpServersMap);
+  const [existingMcps, mcpInfo] = await Promise.all([
+    mcpApi.getAllServers().catch(() => ({}) as McpServersMap),
+    discordBridgeApi.getMcpInfo().catch(() => null),
+  ]);
   const catalogById = new Map<string, McpCatalogItem>(
     MCP_CATALOG.map((m) => [m.id, m]),
   );
@@ -134,6 +136,20 @@ export async function applyGranitePreset(
     const item = catalogById.get(id);
     if (!item) continue;
     try {
+      let resolvedSpec = { ...item.spec };
+      if (item.id === "granite" && mcpInfo) {
+        resolvedSpec = {
+          type: "stdio",
+          command: mcpInfo.python_command,
+          args: [...mcpInfo.args],
+        };
+      } else if (item.id === "godot" && mcpInfo?.godot_mcp_script) {
+        resolvedSpec = {
+          type: "stdio",
+          command: "node",
+          args: [mcpInfo.godot_mcp_script],
+        };
+      }
       const server: McpServer = {
         id: item.id,
         name: item.name,
@@ -141,7 +157,7 @@ export async function applyGranitePreset(
         tags: item.tags,
         homepage: item.homepage,
         apps: DEFAULT_APPS,
-        server: { ...item.spec },
+        server: resolvedSpec,
       };
       await mcpApi.upsertUnifiedServer(server);
       result.mcpsInstalled.push(item.name);

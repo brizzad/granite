@@ -12,7 +12,19 @@ if [ ! -f "$EXE_SRC" ]; then
   EXE_SRC="$(find "$ROOT_DIR/cc-switch/src-tauri/target/x86_64-pc-windows-gnu/release" -maxdepth 1 -name "*.exe" | head -n 1 || true)"
 fi
 if [ -z "$EXE_SRC" ] || [ ! -f "$EXE_SRC" ]; then
-  echo "Windows release binary not found. Run: cd cc-switch/src-tauri && cargo build --release --target x86_64-pc-windows-gnu" >&2
+  echo "Windows release binary not found. Run: cd cc-switch && bun run build:renderer && cd src-tauri && cargo build --release --target x86_64-pc-windows-gnu --features custom-protocol" >&2
+  exit 1
+fi
+
+# Verify the binary was compiled with --features custom-protocol (embedded frontend, no localhost:3000)
+if ! python3 -c "
+import sys
+data = open(sys.argv[1], 'rb').read()
+if b'assets/main-' not in data and b'tray-panel.html' not in data:
+    sys.exit(1)
+" "$EXE_SRC"; then
+  echo "ERROR: $EXE_SRC does not contain embedded frontend assets (built without --features custom-protocol)!" >&2
+  echo "Run: cd cc-switch && bun run build:renderer && cd src-tauri && cargo build --release --target x86_64-pc-windows-gnu --features custom-protocol" >&2
   exit 1
 fi
 

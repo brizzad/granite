@@ -17,6 +17,10 @@ import {
   type McpCategory,
 } from "@/config/mcpCatalog";
 import { mcpApi } from "@/lib/api/mcp";
+import {
+  discordBridgeApi,
+  type GraniteMcpInfo,
+} from "@/lib/api/discordBridge";
 import type { McpApps, McpServer, McpServersMap } from "@/types";
 import { AppPageHeader } from "@/components/shell/AppPageHeader";
 import { VoiceControl } from "@/components/leaf/VoiceControl";
@@ -48,6 +52,7 @@ export function McpBrowserPanel() {
   const [query, setQuery] = useState("");
   const [category, setCategory] = useState<McpCategory>("All");
   const [installed, setInstalled] = useState<McpServersMap>({});
+  const [mcpInfo, setMcpInfo] = useState<GraniteMcpInfo | null>(null);
   const [loading, setLoading] = useState(true);
   const [busyId, setBusyId] = useState<string | null>(null);
 
@@ -66,8 +71,12 @@ export function McpBrowserPanel() {
 
   const refreshInstalled = useCallback(async () => {
     try {
-      const map = await mcpApi.getAllServers();
+      const [map, info] = await Promise.all([
+        mcpApi.getAllServers().catch(() => ({})),
+        discordBridgeApi.getMcpInfo().catch(() => null),
+      ]);
       setInstalled(map ?? {});
+      if (info) setMcpInfo(info);
     } catch {
       setInstalled({});
     } finally {
@@ -101,12 +110,27 @@ export function McpBrowserPanel() {
   ) => {
     setBusyId(item.id);
     try {
-      const args = [...(item.spec.args ?? [])];
+      let resolvedSpec = { ...item.spec };
+      if (item.id === "granite" && mcpInfo) {
+        resolvedSpec = {
+          type: "stdio",
+          command: mcpInfo.python_command,
+          args: [...mcpInfo.args],
+        };
+      } else if (item.id === "godot" && mcpInfo?.godot_mcp_script) {
+        resolvedSpec = {
+          type: "stdio",
+          command: "node",
+          args: [mcpInfo.godot_mcp_script],
+        };
+      }
+
+      const args = [...(resolvedSpec.args ?? [])];
       if (customExtraArg?.trim()) {
         args.push(customExtraArg.trim());
       }
       const env: Record<string, string> = {
-        ...(item.spec.env ?? {}),
+        ...(resolvedSpec.env ?? {}),
         ...(customEnv ?? {}),
       };
       const appsState = appsOverride ?? selectedApps;
@@ -129,7 +153,7 @@ export function McpBrowserPanel() {
         homepage: item.homepage,
         apps,
         server: {
-          ...item.spec,
+          ...resolvedSpec,
           args,
           ...(Object.keys(env).length > 0 ? { env } : {}),
         },

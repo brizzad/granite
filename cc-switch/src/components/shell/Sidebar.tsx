@@ -6,6 +6,7 @@ import {
   ArrowLeft,
   ChevronsLeft,
   ChevronsRight,
+  Compass,
   Database,
   Folder,
   FolderGit2,
@@ -244,6 +245,11 @@ function MainDirectory({
       page: "gitWorkflow",
       label: t("nav.gitWorkflow", { defaultValue: "Team Git" }),
       icon: FolderGit2,
+    },
+    {
+      page: "mcpBrowser",
+      label: t("nav.mcpBrowser", { defaultValue: "MCP Browser" }),
+      icon: Compass,
     },
     { page: "mcp", label: "MCP", icon: Server },
   ];

@@ -81,7 +81,6 @@ import {
 import { Sidebar } from "@/components/shell/Sidebar";
 import { useUpdate } from "@/contexts/UpdateContext";
 import { AutoUpdatePrompt } from "@/components/AutoUpdatePrompt";
-import { NewLayoutDialog } from "@/components/shell/NewLayoutDialog";
 import {
   AppPageHeader,
   WindowControlsContext,
@@ -116,8 +115,6 @@ import { McpBrowserPanel } from "@/components/granite/McpBrowserPanel";
 import { ClaudeSkillBrowserPanel } from "@/components/granite/ClaudeSkillBrowserPanel";
 import { GraniteCommandPalette } from "@/components/granite/GraniteCommandPalette";
 import { GitHubSignInGate } from "@/components/granite/GitHubSignInGate";
-import { FirstRunNoticeDialog } from "@/components/FirstRunNoticeDialog";
-import { WhatsNewNotice } from "@/components/WhatsNewDialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { HoverTip } from "@/components/ui/hover-tip";
@@ -2117,9 +2114,6 @@ function App() {
       />
       <DeepLinkImportDialog />
       <GitHubSignInGate />
-      <FirstRunNoticeDialog />
-      <NewLayoutDialog />
-      <WhatsNewNotice />
     </WindowControlsContext.Provider>
   );
 }

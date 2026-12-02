@@ -2031,6 +2031,8 @@ pub fn run() {
             commands::granite_permissions_save,
             commands::granite_lookup_github_user,
             commands::granite_consume_auto_update_reset,
+            commands::granite_studio_check_update,
+            commands::granite_studio_run_update,
             commands::delete_daily_memory_file,
             commands::search_daily_memory_files,
             commands::open_workspace_directory,

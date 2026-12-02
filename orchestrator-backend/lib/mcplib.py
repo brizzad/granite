@@ -162,6 +162,14 @@ class Server:
                     self.inflight_cancels.pop(mid, None)
 
     def run(self) -> int:
+        # Windows defaults stdio to the legacy ANSI codepage (e.g. cp1252), which crashes
+        # on emojis or non-ASCII characters in Discord/Granite MCP messages. Force UTF-8.
+        for stream in (sys.stdin, sys.stdout, sys.stderr):
+            if hasattr(stream, "reconfigure"):
+                try:
+                    stream.reconfigure(encoding="utf-8", errors="replace")
+                except Exception:
+                    pass
         workers: list[threading.Thread] = []
         try:
             self._loop(workers)

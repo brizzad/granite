@@ -65,7 +65,9 @@ export function findGraniteGodotBinaries(): string[] {
   }
 
   const binDirs = [
+    resolve(__dirname, '..', '..', 'godot-granite'),
     resolve(__dirname, '..', '..', 'godot-granite', 'bin'),
+    resolve(__dirname, '..', '..', '..', 'godot-granite'),
     resolve(__dirname, '..', '..', '..', 'godot-granite', 'bin'),
   ];
 
@@ -75,12 +77,12 @@ export function findGraniteGodotBinaries(): string[] {
       const files = readdirSync(dir);
       for (const f of files) {
         const lower = f.toLowerCase();
-        if (!lower.startsWith('godot.')) continue;
-        if (lower.endsWith('.debugsymbols') || lower.endsWith('.pdb') || lower.endsWith('.console.exe')) {
+        if (!lower.startsWith('godot')) continue;
+        if (lower.endsWith('.debugsymbols') || lower.endsWith('.pdb') || lower.endsWith('_console.exe') || lower.endsWith('.console.exe')) {
           continue;
         }
         if (process.platform === 'win32' && !lower.endsWith('.exe')) continue;
-        if (lower.includes('editor')) {
+        if (lower.includes('granite') || lower.includes('editor') || lower.includes('mono_win64')) {
           candidates.push(join(dir, f));
         }
       }

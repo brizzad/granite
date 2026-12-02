@@ -44,12 +44,27 @@ export const MCP_CATEGORIES: McpCategory[] = [
 
 export const MCP_CATALOG: McpCatalogItem[] = [
   {
+    id: "granite",
+    name: "Granite Team AI Mesh (Discord + Notes)",
+    category: "Core & Coding",
+    featured: true,
+    description:
+      "Links Claude Code, OpenCode, Codex, Gemini CLI, and Claude Desktop to Discord #ai-chat with @brizzad Owner Directives, Godot right-click Notes, area claims, and Git/LFS status.",
+    tags: ["granite", "discord", "team", "notes", "recommended"],
+    homepage: "https://github.com/brizzad/granite",
+    spec: {
+      type: "stdio",
+      command: "python",
+      args: ["orchestrator-backend/mcp/granite-mcp.py"],
+    },
+  },
+  {
     id: "godot",
     name: "Godot Engine MCP (Granite Edition)",
     category: "Game Engine & 3D",
     featured: true,
     description:
-      "Godot 4 MCP for creating/editing scenes, running projects, and inspecting UIDs. Use Discord & AI Link -> Connect Any AI for the bundled Granite-guarded edition.",
+      "Granite-forked Godot 4 MCP: auto-detects bundled Godot Granite Edition, enforces Granite team permissions & Git LFS locks before editing scenes, and injects open Godot Notes inline.",
     tags: ["godot", "granite", "gamedev", "gdscript", "2d", "3d", "recommended"],
     homepage: "https://github.com/brizzad/granite",
     spec: {
@@ -60,8 +75,8 @@ export const MCP_CATALOG: McpCatalogItem[] = [
     envPrompts: [
       {
         key: "GODOT_PATH",
-        label: "Godot Executable Path (optional — auto-detects godot-granite or `godot` on PATH)",
-        placeholder: "C:\\Program Files\\Godot\\Godot_v4.4-stable_win64.exe",
+        label: "Godot Executable Path (optional — auto-detects bundled Godot Granite Edition)",
+        placeholder: "Leave blank to auto-detect bundled godot-granite",
         required: false,
       },
     ],

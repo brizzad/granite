@@ -1,17 +1,16 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   CheckCircle2,
+  Copy,
   Download,
   ExternalLink,
   Github,
-  Globe,
   Info,
   Loader2,
   RefreshCw,
-  Sparkles,
-  Star,
-  X,
+  Terminal,
 } from "lucide-react";
+import { invoke } from "@tauri-apps/api/core";
 import { Button } from "@/components/ui/button";
 import { useTranslation } from "react-i18next";
 import { toast } from "@/lib/toast";
@@ -50,12 +49,84 @@ function readStarPromptDismissed(): boolean {
  * 设置 → 关于：版本、便携模式、检查更新 / 安装并重启、项目链接。
  * 命令行应用的安装与升级在侧栏「应用」页。
  */
+interface GraniteStudioUpdateInfo {
+  currentVersion: string;
+  latestVersion: string;
+  hasUpdate: boolean;
+  releaseNotes: string;
+  releaseUrl: string;
+  assetName?: string | null;
+  assetSizeBytes?: number | null;
+  platform: string;
+  installDir: string;
+  terminalCommand: string;
+  oneLinerCommand: string;
+}
+
 export function AboutSection({
   isPortable,
   autoUpdateEnabled = false,
   onAutoSave,
 }: AboutSectionProps) {
   const { t } = useTranslation();
+  const [studioUpdate, setStudioUpdate] =
+    useState<GraniteStudioUpdateInfo | null>(null);
+  const [checkingStudio, setCheckingStudio] = useState(false);
+  const [updatingStudio, setUpdatingStudio] = useState(false);
+  const [studioError, setStudioError] = useState<string | null>(null);
+
+  const checkStudioUpdate = useCallback(async (silent = false) => {
+    setCheckingStudio(true);
+    setStudioError(null);
+    try {
+      const info = await invoke<GraniteStudioUpdateInfo>(
+        "granite_studio_check_update",
+      );
+      setStudioUpdate(info);
+      if (!silent) {
+        if (info.hasUpdate) {
+          toast.success(
+            `Granite Studio v${info.latestVersion} is available (includes Godot Granite Edition)!`,
+          );
+        } else {
+          toast.success(
+            `Granite Studio v${info.currentVersion} is up to date.`,
+          );
+        }
+      }
+    } catch (err) {
+      const msg = extractErrorMessage(err) || String(err);
+      setStudioError(msg);
+      if (!silent) {
+        toast.error(`Update check failed: ${msg}`);
+      }
+    } finally {
+      setCheckingStudio(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void checkStudioUpdate(true);
+  }, [checkStudioUpdate]);
+
+  const handleRunStudioUpdate = useCallback(async (force = false) => {
+    setUpdatingStudio(true);
+    try {
+      const msg = await invoke<string>("granite_studio_run_update", { force });
+      toast.success(msg);
+    } catch (err) {
+      const msg = extractErrorMessage(err) || String(err);
+      toast.error(`Failed to launch updater: ${msg}`);
+      setUpdatingStudio(false);
+    }
+  }, []);
+
+  const copyCmd = useCallback((cmd: string, label: string) => {
+    navigator.clipboard
+      .writeText(cmd)
+      .then(() => toast.success(`Copied ${label} command`))
+      .catch(() => toast.error("Failed to copy to clipboard"));
+  }, []);
   // 惰性初始化自模块缓存：重挂时首帧即渲染上次的值，避免 loading 闪烁；首次挂载缓存
   // 为空则回退到原始初值（null / loading）。
   const [version, setVersion] = useState<string | null>(() => appVersionCache);
@@ -237,12 +308,22 @@ export function AboutSection({
           className="h-10 w-10 shrink-0 p-1"
         />
         <div className="min-w-0 flex-1">
-          <div className="text-title text-fg-1">CC Switch</div>
+          <div className="text-title text-fg-1">Granite Studio</div>
           <div className="flex flex-wrap items-center gap-2 text-caption text-fg-2">
             {isLoadingVersion ? (
               <Loader2 className="h-3 w-3 animate-spin" />
             ) : (
               <span className="tabular-nums">{`${t("common.version")} v${displayVersion}`}</span>
+            )}
+            {studioUpdate && (
+              <Badge
+                variant={studioUpdate.hasUpdate ? "default" : "secondary"}
+                className="gap-1 px-1.5 py-0 text-badge"
+              >
+                {studioUpdate.hasUpdate
+                  ? `Update v${studioUpdate.latestVersion} ready`
+                  : `Latest v${studioUpdate.latestVersion}`}
+              </Badge>
             )}
             {isPortable && (
               <Badge
@@ -255,37 +336,115 @@ export function AboutSection({
             )}
           </div>
         </div>
-        <Button
-          type="button"
-          variant={hasUpdate ? "solid" : "neutral"}
-          size="regular"
-          onClick={handleCheckUpdate}
-          disabled={isChecking || isDownloading}
-        >
-          {isDownloading ? (
-            <>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            type="button"
+            variant="neutral"
+            size="regular"
+            onClick={() => void checkStudioUpdate(false)}
+            disabled={checkingStudio || updatingStudio}
+          >
+            {checkingStudio ? (
               <Loader2 className="h-3.5 w-3.5 animate-spin" />
-              {t("settings.updating")}
-            </>
-          ) : hasUpdate ? (
-            <>
-              <Download className="h-3.5 w-3.5" />
-              {t("settings.updateTo", {
-                version: updateInfo?.availableVersion ?? "",
-              })}
-            </>
-          ) : isChecking ? (
-            <>
-              <RefreshCw className="h-3.5 w-3.5 animate-spin" />
-              {t("settings.checking")}
-            </>
-          ) : (
-            <>
+            ) : (
               <RefreshCw className="h-3.5 w-3.5" />
-              {t("settings.checkForUpdates")}
-            </>
-          )}
-        </Button>
+            )}
+            {checkingStudio ? "Checking..." : "Check for Updates"}
+          </Button>
+          <Button
+            type="button"
+            variant={studioUpdate?.hasUpdate ? "solid" : "neutral"}
+            size="regular"
+            onClick={() =>
+              void handleRunStudioUpdate(!studioUpdate?.hasUpdate)
+            }
+            disabled={updatingStudio || checkingStudio}
+          >
+            {updatingStudio ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <Download className="h-3.5 w-3.5" />
+            )}
+            {updatingStudio
+              ? "Launching Updater..."
+              : studioUpdate?.hasUpdate
+                ? `Update Granite & Godot (v${studioUpdate.latestVersion})`
+                : "Reinstall / Repair Latest"}
+          </Button>
+        </div>
+      </div>
+
+      {studioError && (
+        <div className="px-5 py-3 text-xs text-destructive">
+          Update check error: {studioError}
+        </div>
+      )}
+
+      {studioUpdate?.hasUpdate && studioUpdate.releaseNotes && (
+        <div className="space-y-1 px-5 py-4 text-body">
+          <p className="font-medium text-fg-1">
+            Granite Studio v{studioUpdate.latestVersion} (includes Godot Granite
+            Edition + MCPs)
+          </p>
+          <p className="line-clamp-4 whitespace-pre-line text-fg-2">
+            {studioUpdate.releaseNotes}
+          </p>
+        </div>
+      )}
+
+      <div className="space-y-2.5 px-5 py-4">
+        <div className="flex items-center gap-2 text-sm font-medium text-fg-1">
+          <Terminal className="h-4 w-4 text-fg-2" />
+          1-Command Terminal Update &amp; Recovery (works even if apps won&apos;t
+          launch)
+        </div>
+        <p className="text-xs text-fg-2">
+          Updates both <strong>Granite Studio</strong> and{" "}
+          <strong>Godot Granite Edition</strong> directly from GitHub Releases
+          on Windows &amp; Linux.
+        </p>
+        <div className="space-y-2">
+          <div className="flex items-center justify-between gap-2 rounded-md border border-border bg-muted/40 px-3 py-2 font-mono text-xs">
+            <span className="truncate select-all">
+              {studioUpdate?.terminalCommand ?? "granite-update"}
+            </span>
+            <Button
+              type="button"
+              variant="neutral"
+              size="compact"
+              onClick={() =>
+                copyCmd(
+                  studioUpdate?.terminalCommand ?? "granite-update",
+                  "granite-update",
+                )
+              }
+            >
+              <Copy className="h-3 w-3" />
+              Copy
+            </Button>
+          </div>
+          <div className="flex items-center justify-between gap-2 rounded-md border border-border bg-muted/40 px-3 py-2 font-mono text-xs">
+            <span className="truncate select-all">
+              {studioUpdate?.oneLinerCommand ??
+                "irm https://raw.githubusercontent.com/brizzad/granite/main/scripts/update-granite.ps1 | iex"}
+            </span>
+            <Button
+              type="button"
+              variant="neutral"
+              size="compact"
+              onClick={() =>
+                copyCmd(
+                  studioUpdate?.oneLinerCommand ??
+                    "irm https://raw.githubusercontent.com/brizzad/granite/main/scripts/update-granite.ps1 | iex",
+                  "1-line recovery",
+                )
+              }
+            >
+              <Copy className="h-3 w-3" />
+              Copy
+            </Button>
+          </div>
+        </div>
       </div>
 
       {hasUpdate && updateInfo && (
@@ -345,84 +504,32 @@ export function AboutSection({
       )}
 
       <div className="flex flex-wrap items-center gap-2 px-5 py-4">
-        {starPromptDismissed && (
-          <Button
-            type="button"
-            variant="neutral"
-            size="compact"
-            onClick={handleOpenGithub}
-          >
-            <Github className="h-3.5 w-3.5" />
-            {t("settings.github")}
-          </Button>
-        )}
         <Button
           type="button"
           variant="neutral"
           size="compact"
-          onClick={() => settingsApi.openExternal("https://ccswitch.io")}
+          onClick={() =>
+            settingsApi.openExternal("https://github.com/brizzad/granite")
+          }
         >
-          <Globe className="h-3.5 w-3.5" />
-          {t("settings.officialWebsite")}
+          <Github className="h-3.5 w-3.5" />
+          Granite GitHub
         </Button>
         <Button
           type="button"
           variant="neutral"
           size="compact"
-          onClick={handleOpenReleaseNotes}
+          onClick={() =>
+            settingsApi.openExternal(
+              studioUpdate?.releaseUrl ??
+                "https://github.com/brizzad/granite/releases",
+            )
+          }
         >
           <ExternalLink className="h-3.5 w-3.5" />
-          {t("settings.releaseNotes")}
+          Releases
         </Button>
-        {recentEntries.length > 0 && (
-          <Button
-            type="button"
-            variant="neutral"
-            size="compact"
-            onClick={() => setWhatsNewOpen(true)}
-          >
-            <Sparkles className="h-3.5 w-3.5" />
-            {t("whatsNew.recentTitle")}
-          </Button>
-        )}
       </div>
-
-      {/* 下载与更新都走 ccswitch.io，用户不再经过仓库页，邀 Star 单独占一行；按钮即 GitHub 入口。
-          关掉后链接行补回 GitHub 按钮 */}
-      {!starPromptDismissed && (
-        <div className="flex flex-wrap items-center gap-x-4 gap-y-3 bg-action-soft py-3.5 ps-5 pe-3">
-          <div className="flex min-w-0 flex-1 items-center gap-3">
-            <Star
-              aria-hidden="true"
-              className="h-5 w-5 shrink-0 animate-[spin_6s_linear_infinite] fill-amber-500 text-amber-500 motion-reduce:animate-none"
-            />
-            <p className="min-w-0 text-body text-fg-1">
-              {t("settings.starPrompt")}
-            </p>
-          </div>
-          <div className="flex shrink-0 items-center gap-1">
-            <Button
-              type="button"
-              variant="neutral"
-              size="compact"
-              onClick={handleOpenGithub}
-            >
-              <Github className="h-3.5 w-3.5" />
-              {t("settings.starOnGithub")}
-            </Button>
-            <Button
-              type="button"
-              variant="quiet"
-              size="icon-compact"
-              onClick={handleDismissStarPrompt}
-              aria-label={t("common.close")}
-              title={t("common.close")}
-            >
-              <X className="h-3.5 w-3.5" />
-            </Button>
-          </div>
-        </div>
-      )}
 
       <WhatsNewDialog
         open={whatsNewOpen}
