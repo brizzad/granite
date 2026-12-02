@@ -5,15 +5,12 @@ import {
   Activity,
   ArrowLeft,
   ArrowRightLeft,
-  BookMarked,
   CheckCircle2,
-  Compass,
   Crown,
   Download,
   FolderOpen,
   Gamepad2,
   GitMerge,
-  KeyRound,
   Loader2,
   MessageSquare,
   Mic,
@@ -29,12 +26,7 @@ import {
   Wrench,
   XCircle,
 } from "lucide-react";
-import {
-  GRANITE_STACK_PRESETS,
-  applyGranitePreset,
-  setupGodotGameTeam,
-  type GraniteStackPreset,
-} from "@/config/granitePresets";
+import { setupGodotGameTeam } from "@/config/granitePresets";
 import { AiTeamBoard } from "@/components/settings/sections/AiSetupSection";
 import { mcpApi } from "@/lib/api/mcp";
 import { githubTeamApi } from "@/lib/api/githubTeam";
@@ -119,7 +111,6 @@ interface OrchestratorPanelProps {
 }
 
 export function OrchestratorPanel({
-  onNavigate,
   openNewProjectNonce = 0,
   initialGoal = "",
 }: OrchestratorPanelProps = {}) {
@@ -135,7 +126,6 @@ export function OrchestratorPanel({
   const [voiceStatus, setVoiceStatus] = useState<LeafVoiceStatus | null>(null);
   const [installedMcps, setInstalledMcps] = useState<string[]>([]);
   const [installedSkills, setInstalledSkills] = useState<string[]>([]);
-  const [applyingPresetId, setApplyingPresetId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
 
@@ -300,43 +290,12 @@ export function OrchestratorPanel({
     }
   }, [openNewProjectNonce, initialGoal]);
 
-  const handleApplyPreset = async (preset: GraniteStackPreset) => {
-    setApplyingPresetId(preset.id);
-    const toastId = toast.loading(`Applying “${preset.name}”…`);
-    try {
-      const res = await applyGranitePreset(preset);
-      await loadEcosystem();
-      if (res.orchUpdated) {
-        await loadConfig(cfgRepo);
-      }
-      const summary = [
-        res.mcpsInstalled.length ? `${res.mcpsInstalled.length} MCP(s)` : "",
-        res.reposAdded.length ? `${res.reposAdded.length} skill repo(s)` : "",
-        res.orchUpdated ? "orchestrator tuned" : "",
-      ]
-        .filter(Boolean)
-        .join(", ");
-      toast.success(
-        `${preset.name} ready${summary ? ` (${summary})` : " (already installed)"}`,
-        { id: toastId },
-      );
-    } catch (e) {
-      toast.error(
-        `Failed to apply preset: ${e instanceof Error ? e.message : String(e)}`,
-        { id: toastId },
-      );
-    } finally {
-      setApplyingPresetId(null);
-    }
-  };
-
   const handleSyncAllToAgents = async () => {
     await act("Syncing MCPs & Claude Skills to all agents…", async () => {
       await Promise.all([
         mcpApi.resyncToApps().catch(() => []),
         skillsApi.resyncToApps().catch(() => []),
       ]);
-      await loadEcosystem();
       toast.success("Synced all MCP servers and skills across your agents.");
     });
   };
@@ -715,27 +674,14 @@ export function OrchestratorPanel({
           ) : undefined
         }
         icon={!projectId ? <Gamepad2 className="h-5 w-5" strokeWidth={1.5} /> : undefined}
-        title={projectId && project ? project.title : "Granite Game Studio"}
+        title={projectId && project ? project.title : "Tasks"}
         subtitle={
           projectId && project
             ? `${project.leader_agent}${project.leader_model ? `:${project.leader_model}` : ""}`
-            : "Godot + OpenCode (NVIDIA GLM-5.3-Flash) multi-agent vibecoding"
+            : "Background multi-agent tasks"
         }
         actions={
           <div className="flex items-center gap-2">
-            <VoiceControl />
-            {!projectId && (
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                onClick={() => setGameSetupOpen(true)}
-                className="h-8 gap-1.5"
-              >
-                <KeyRound className="h-3.5 w-3.5 text-emerald-500" />
-                <span>Setup NVIDIA Key</span>
-              </Button>
-            )}
             <Button
               type="button"
               size="sm"
@@ -1190,127 +1136,28 @@ export function OrchestratorPanel({
             </div>
           )
         ) : tab === "projects" ? (
-          /* ─── PROJECTS LIST TAB ─────────────────────────────────────────── */
-          <div className="space-y-5 pb-8">
-            {/* Connected Granite Ecosystem & One-Click Stack Presets */}
-            <div className="rounded-xl border border-border bg-surface p-4 space-y-3">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex flex-wrap items-center gap-2 text-xs">
-                  <span className="font-semibold text-fg-1 flex items-center gap-1.5">
-                    <Sparkles className="h-3.5 w-3.5 text-primary" />
-                    Connected Agent Stack
-                  </span>
-                  <Badge variant="outline" className="h-5 text-[11px]">
-                    {installedMcps.length} MCPs
-                  </Badge>
-                  <Badge variant="outline" className="h-5 text-[11px]">
-                    {installedSkills.length} Skills
-                  </Badge>
-                </div>
-                <div className="flex flex-wrap items-center gap-1.5">
-                  {onNavigate && (
-                    <>
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="outline"
-                        className="h-7 gap-1 px-2.5 text-xs"
-                        onClick={() => onNavigate("mcpBrowser")}
-                      >
-                        <Compass className="h-3 w-3" />
-                        MCP Browser
-                      </Button>
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="outline"
-                        className="h-7 gap-1 px-2.5 text-xs"
-                        onClick={() => onNavigate("skillBrowser")}
-                      >
-                        <BookMarked className="h-3 w-3" />
-                        Skill Browser
-                      </Button>
-                    </>
-                  )}
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    disabled={Boolean(busy)}
-                    className="h-7 gap-1 px-2.5 text-xs"
-                    onClick={() => void handleSyncAllToAgents()}
-                  >
-                    <RefreshCw className="h-3 w-3" />
-                    Sync to Agents
-                  </Button>
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
-                {GRANITE_STACK_PRESETS.map((preset) => {
-                  const isApplying = applyingPresetId === preset.id;
-                  const readyCount = preset.mcpIds.filter((id) =>
-                    installedMcps.includes(id),
-                  ).length;
-                  return (
-                    <button
-                      key={preset.id}
-                      type="button"
-                      disabled={Boolean(applyingPresetId)}
-                      onClick={() => void handleApplyPreset(preset)}
-                      className="text-left rounded-lg border border-border/80 bg-subtle/40 p-2.5 transition-colors hover:border-primary/50 hover:bg-subtle space-y-1"
-                    >
-                      <div className="flex items-center justify-between gap-1">
-                        <span className="text-xs font-medium text-fg-1 truncate">
-                          {preset.name}
-                        </span>
-                        {isApplying ? (
-                          <Loader2 className="h-3 w-3 shrink-0 animate-spin text-primary" />
-                        ) : (
-                          <span className="text-[10px] text-fg-3 shrink-0">
-                            {readyCount}/{preset.mcpIds.length} MCPs
-                          </span>
-                        )}
-                      </div>
-                      <p className="text-[11px] text-fg-3 line-clamp-1">
-                        {preset.tagline}
-                      </p>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-
+          /* ─── TASKS LIST TAB ────────────────────────────────────────────── */
+          <div className="space-y-4 pb-8">
             {projects === null ? (
               <div className="flex items-center gap-2 py-12 text-sm text-fg-3">
                 <Loader2 className="h-4 w-4 animate-spin" />
-                <span>Loading projects…</span>
+                <span>Loading tasks…</span>
               </div>
             ) : projects.length === 0 ? (
               <div className="rounded-xl border border-dashed border-border p-10 text-center space-y-3">
                 <Gamepad2 className="mx-auto h-8 w-8 text-fg-3" />
                 <div className="space-y-1">
                   <p className="text-sm font-medium text-fg-1">
-                    Ready to vibecode your Godot game
+                    No active tasks
                   </p>
                   <p className="text-xs text-fg-3 max-w-md mx-auto">
-                    First-time teammate? Click <strong>Setup NVIDIA Key</strong> to configure OpenCode with GLM-5.3-Flash and Godot MCPs automatically, then start a task on your shared Git repo.
+                    Start a background task here, or run your AI normally in any terminal/desktop app connected via the Granite MCP.
                   </p>
                 </div>
                 <div className="flex flex-wrap items-center justify-center gap-2">
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    onClick={() => setGameSetupOpen(true)}
-                    className="gap-1.5"
-                  >
-                    <KeyRound className="h-3.5 w-3.5 text-emerald-500" />
-                    Setup NVIDIA Key
-                  </Button>
                   <Button type="button" size="sm" onClick={openNewProjectDialog} className="gap-1.5">
                     <Plus className="h-3.5 w-3.5" />
-                    New Game Task
+                    New Task
                   </Button>
                 </div>
               </div>

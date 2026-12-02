@@ -33,6 +33,7 @@ import {
   type TeamPolicy,
 } from "@/lib/api/githubTeam";
 import { Badge } from "@/components/ui/badge";
+import { GraniteAvatar } from "@/components/granite/GraniteAccountBadge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -389,9 +390,17 @@ export function GitHubAdminSection({
       {/* GitHub Account Card */}
       <div className="rounded-xl border border-border bg-surface p-4 flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-3 min-w-0">
-          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-border bg-subtle">
-            <Github className="h-4 w-4 text-fg-1" />
-          </div>
+          {auth?.signed_in ? (
+            <GraniteAvatar
+              avatarUrl={auth.avatar_url}
+              login={auth.login}
+              size="md"
+            />
+          ) : (
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-border bg-subtle">
+              <Github className="h-4 w-4 text-fg-1" />
+            </div>
+          )}
           <div className="min-w-0">
             {auth?.signed_in ? (
               <>

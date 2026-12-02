@@ -47,6 +47,10 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
 
+      - name: Install & build godot-mcp-granite
+        working-directory: godot-mcp-granite
+        run: npm install && npm run build
+
       - name: Install frontend dependencies
         working-directory: cc-switch
         run: pnpm install --frozen-lockfile
@@ -62,7 +66,7 @@ jobs:
           args: ${{ matrix.args }}
           tagName: ${{ github.ref_name }}
           releaseName: "Granite ${{ github.ref_name }}"
-          releaseBody: "Granite Godot Game Vibecoding Studio (OpenCode + NVIDIA GLM-5.3-Flash + Team Git/LFS). Existing users receive this automatically via Granite's built-in auto-updater!"
+          releaseBody: "Granite v2.0.0 — Discord AI Mesh + Team Chat with Owner-Only Directives, Unified Granite MCP, GitHub Accounts & Profile Pics, Brizzad Permissions Manager, Godot Right-Click Notes, and Granite-guarded Godot MCP. Existing users receive this automatically via Granite's built-in auto-updater!"
           releaseDraft: false
           prerelease: false
 

@@ -45,13 +45,13 @@ export const MCP_CATEGORIES: McpCategory[] = [
 export const MCP_CATALOG: McpCatalogItem[] = [
   {
     id: "godot",
-    name: "Godot Engine MCP",
+    name: "Godot Engine MCP (Granite Edition)",
     category: "Game Engine & 3D",
     featured: true,
     description:
-      "Lets OpenCode create and modify Godot 4 scenes, inspect scene trees, run/debug projects, capture errors, and manage UIDs directly.",
-    tags: ["godot", "gamedev", "gdscript", "2d", "3d", "recommended"],
-    homepage: "https://github.com/Coding-Solo/godot-mcp",
+      "Godot 4 MCP for creating/editing scenes, running projects, and inspecting UIDs. Use Discord & AI Link -> Connect Any AI for the bundled Granite-guarded edition.",
+    tags: ["godot", "granite", "gamedev", "gdscript", "2d", "3d", "recommended"],
+    homepage: "https://github.com/brizzad/granite",
     spec: {
       type: "stdio",
       command: "npx",
@@ -60,7 +60,7 @@ export const MCP_CATALOG: McpCatalogItem[] = [
     envPrompts: [
       {
         key: "GODOT_PATH",
-        label: "Godot Executable Path (optional if `godot` is on PATH)",
+        label: "Godot Executable Path (optional — auto-detects godot-granite or `godot` on PATH)",
         placeholder: "C:\\Program Files\\Godot\\Godot_v4.4-stable_win64.exe",
         required: false,
       },

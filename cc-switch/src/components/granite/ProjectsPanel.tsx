@@ -9,10 +9,11 @@ import {
   FolderOpen,
   Gamepad2,
   GitBranch,
-  KeyRound,
+  Link2,
   Loader2,
   Megaphone,
   MessageSquare,
+  Plug,
   Plus,
   RefreshCw,
   Send,
@@ -21,8 +22,9 @@ import {
 import {
   GRANITE_STACK_PRESETS,
   applyGranitePreset,
-  setupGodotGameTeam,
 } from "@/config/granitePresets";
+import { discordBridgeApi, type DiscordConfigPublic } from "@/lib/api/discordBridge";
+import { mcpApi } from "@/lib/api/mcp";
 import {
   githubTeamApi,
   type AiChatMessage,
@@ -33,13 +35,11 @@ import { gitWorkflowApi, type GraniteGitStatus } from "@/lib/api/gitWorkflow";
 import { leafOrchApi } from "@/lib/api/leaf";
 import type { GlobalPage } from "@/lib/navigation";
 import { AppPageHeader } from "@/components/shell/AppPageHeader";
-import { VoiceControl } from "@/components/leaf/VoiceControl";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
-import { Switch } from "@/components/ui/switch";
 import {
   Dialog,
   DialogContent,
@@ -100,11 +100,8 @@ export function ProjectsPanel({ onNavigate }: ProjectsPanelProps) {
 
   const [prompt, setPrompt] = useState("");
   const [busy, setBusy] = useState<string | null>(null);
-
-  // Quick NVIDIA key setup modal
-  const [setupOpen, setSetupOpen] = useState(false);
-  const [nvidiaKey, setNvidiaKey] = useState("");
-  const [includeBlender, setIncludeBlender] = useState(false);
+  const [discordCfg, setDiscordCfg] = useState<DiscordConfigPublic | null>(null);
+  const [graniteMcpReady, setGraniteMcpReady] = useState(false);
 
   // Add project modal
   const [addOpen, setAddOpen] = useState(false);
@@ -119,8 +116,14 @@ export function ProjectsPanel({ onNavigate }: ProjectsPanelProps) {
   }, [projects]);
 
   const loadContext = useCallback(async (proj: GraniteProjectCard | null) => {
-    const gh = await githubTeamApi.getAuth().catch(() => null);
+    const [gh, dCfg, mcps] = await Promise.all([
+      githubTeamApi.getAuth().catch(() => null),
+      discordBridgeApi.getConfig().catch(() => null),
+      mcpApi.getAllServers().catch(() => ({})),
+    ]);
     setAuth(gh);
+    setDiscordCfg(dCfg);
+    setGraniteMcpReady(Boolean(mcps && "granite" in mcps));
     if (!proj) return;
 
     if (gh?.signed_in && proj.githubRepo) {
@@ -208,27 +211,6 @@ export function ProjectsPanel({ onNavigate }: ProjectsPanelProps) {
       }
       toast.success(`${proj.name} is cloned and ready to vibecode!`);
       await loadContext({ ...proj, localPath: target });
-    } catch (e) {
-      toast.error(e instanceof Error ? e.message : String(e));
-    } finally {
-      setBusy(null);
-    }
-  };
-
-  const handleQuickNvidiaSetup = async () => {
-    setBusy("Configuring OpenCode + NVIDIA GLM-5.3-Flash + Godot MCPs…");
-    try {
-      const res = await setupGodotGameTeam({
-        nvidiaApiKey: nvidiaKey,
-        includeBlender,
-      });
-      if (res.errors.length > 0) {
-        toast.warning(`Configured with warning: ${res.errors[0]}`);
-      } else {
-        toast.success("OpenCode (NVIDIA GLM-5.3-Flash) + Godot MCPs ready!");
-        setNvidiaKey("");
-        setSetupOpen(false);
-      }
     } catch (e) {
       toast.error(e instanceof Error ? e.message : String(e));
     } finally {
@@ -337,25 +319,14 @@ export function ProjectsPanel({ onNavigate }: ProjectsPanelProps) {
     <>
       <AppPageHeader
         icon={<Gamepad2 className="h-5 w-5" strokeWidth={1.5} />}
-        title={selected ? selected.name : "Projects"}
+        title={selected ? selected.name : "Granite"}
         subtitle={
           selected
-            ? `${selected.engine} · OpenCode GLM-5.3-Flash auto-configured`
-            : "Pick your game to start vibecoding with everything automatically set up"
+            ? selected.engine
+            : "Discord AI Mesh & Team Workspace"
         }
         actions={
           <div className="flex items-center gap-2">
-            <VoiceControl />
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              onClick={() => setSetupOpen(true)}
-              className="h-8 gap-1.5"
-            >
-              <KeyRound className="h-3.5 w-3.5 text-emerald-500" />
-              <span>NVIDIA Key</span>
-            </Button>
             {selected ? (
               <Button
                 type="button"
@@ -383,8 +354,60 @@ export function ProjectsPanel({ onNavigate }: ProjectsPanelProps) {
 
       <div className="flex-1 overflow-y-auto px-6 py-5 space-y-5">
         {!selected ? (
-          /* Projects Grid */
-          <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+          <div className="max-w-4xl space-y-5">
+            {/* Clean Discord & Unified MCP Status Bar */}
+            <div className="rounded-xl border border-border bg-surface p-4 flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary">
+                  <Link2 className="h-4 w-4" />
+                </div>
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <span className="text-sm font-semibold text-fg-1">
+                      Discord AI Mesh &amp; MCP
+                    </span>
+                    <Badge
+                      variant="outline"
+                      className={
+                        discordCfg?.has_bot_token && discordCfg?.ai_channel_id
+                          ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 text-[10px]"
+                          : "border-amber-500/30 bg-amber-500/10 text-amber-600 dark:text-amber-400 text-[10px]"
+                      }
+                    >
+                      {discordCfg?.has_bot_token && discordCfg?.ai_channel_id
+                        ? "Discord Linked"
+                        : "Discord Not Linked"}
+                    </Badge>
+                    <Badge
+                      variant="outline"
+                      className={
+                        graniteMcpReady
+                          ? "border-primary/30 bg-primary/10 text-primary text-[10px] gap-1"
+                          : "text-[10px] text-fg-3 gap-1"
+                      }
+                    >
+                      <Plug className="h-2.5 w-2.5" />
+                      {graniteMcpReady ? "Granite MCP Installed" : "MCP Not Installed"}
+                    </Badge>
+                  </div>
+                  <p className="text-xs text-fg-3 mt-0.5">
+                    Run your AI normally in any terminal or desktop app — Granite links everyone via Discord #ai-chat with owner-only directives.
+                  </p>
+                </div>
+              </div>
+              <Button
+                type="button"
+                size="sm"
+                onClick={() => onNavigate("discordHub")}
+                className="h-8 gap-1.5 shrink-0"
+              >
+                <MessageSquare className="h-3.5 w-3.5" />
+                Open Discord &amp; AI Link
+              </Button>
+            </div>
+
+            {/* Projects Grid */}
+            <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
             {projects.map((proj) => {
               const ready = Boolean(proj.localPath.trim());
               return (
@@ -434,6 +457,7 @@ export function ProjectsPanel({ onNavigate }: ProjectsPanelProps) {
                 </button>
               );
             })}
+            </div>
           </div>
         ) : (
           /* Focused Game Prompting Workspace */
@@ -600,62 +624,6 @@ export function ProjectsPanel({ onNavigate }: ProjectsPanelProps) {
           </div>
         )}
       </div>
-
-      {/* Quick NVIDIA Key Setup Dialog */}
-      <Dialog open={setupOpen} onOpenChange={setSetupOpen}>
-        <DialogContent className="sm:max-w-md">
-          <DialogHeader>
-            <DialogTitle>Setup NVIDIA GLM-5.3-Flash</DialogTitle>
-            <DialogDescription>
-              Paste your NVIDIA API key from{" "}
-              <span className="font-mono">build.nvidia.com</span> to auto-configure OpenCode and Godot MCPs.
-            </DialogDescription>
-          </DialogHeader>
-          <div className="space-y-4 py-2">
-            <div className="space-y-1.5">
-              <Label htmlFor="proj-nvidia-key">NVIDIA API Key</Label>
-              <Input
-                id="proj-nvidia-key"
-                type="password"
-                placeholder="nvapi-..."
-                value={nvidiaKey}
-                onChange={(e) => setNvidiaKey(e.target.value)}
-              />
-            </div>
-            <div className="flex items-center justify-between rounded-lg border border-border/80 bg-subtle/40 px-3 py-2.5">
-              <div className="space-y-0.5 pr-3">
-                <Label htmlFor="proj-blender" className="text-xs font-medium">
-                  Include Blender 3D MCP
-                </Label>
-                <p className="text-[11px] text-fg-3">
-                  Enable if you want OpenCode to create/edit 3D models in Blender.
-                </p>
-              </div>
-              <Switch
-                id="proj-blender"
-                checked={includeBlender}
-                onCheckedChange={setIncludeBlender}
-              />
-            </div>
-          </div>
-          <DialogFooter>
-            <Button
-              type="button"
-              variant="outline"
-              onClick={() => setSetupOpen(false)}
-            >
-              Cancel
-            </Button>
-            <Button
-              type="button"
-              disabled={Boolean(busy) || !nvidiaKey.trim()}
-              onClick={() => void handleQuickNvidiaSetup()}
-            >
-              Configure Everything
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
 
       {/* Add Project Dialog */}
       <Dialog open={addOpen} onOpenChange={setAddOpen}>

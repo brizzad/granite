@@ -4,24 +4,18 @@ import { useQuery } from "@tanstack/react-query";
 import { getVersion } from "@tauri-apps/api/app";
 import {
   ArrowLeft,
-  BookMarked,
-  BookOpen,
-  ChartColumn,
   ChevronsLeft,
   ChevronsRight,
-  Compass,
   Database,
   Folder,
   FolderGit2,
   Gamepad2,
   Globe,
-  History,
   Info,
-  KeyRound,
   Layers,
   LayoutGrid,
   Leaf,
-  Puzzle,
+  Link2,
   Route,
   Server,
   Settings,
@@ -33,25 +27,15 @@ import type { VisibleApps } from "@/types";
 import { orderAppIds } from "@/config/appConfig";
 import type { GlobalPage, SettingsSection, View } from "@/lib/navigation";
 import { isAppPage } from "@/lib/navigation";
-import { SkillsIcon } from "@/components/BrandIcons";
 import { useUpdate } from "@/contexts/UpdateContext";
 import { useSidebarCollapsed } from "@/hooks/useSidebarCollapsed";
-import { useMoneyFormat } from "@/hooks/useMoneyFormat";
 import { useSettingsQuery } from "@/lib/query";
-import {
-  fmtInt,
-  formatHitRatePercent,
-  formatTokensCompact,
-  getLocaleFromLanguage,
-  getResolvedLang,
-  resolveSidebarToday,
-  type SidebarTodayItem,
-} from "@/components/usage/format";
 import { useSidebarStatus, type AppNavStatus } from "@/hooks/useSidebarStatus";
 import { HoverTip } from "@/components/ui/hover-tip";
 import { DRAG_REGION_ATTR, DRAG_REGION_STYLE, isMac } from "@/lib/platform";
 import { cn } from "@/lib/utils";
 import ccswitchLogo from "@/assets/icons/logo.svg";
+import { SidebarAccountChip } from "@/components/granite/GraniteAccountBadge";
 import { APP_DISPLAY_NAME, AppGlyph } from "./AppGlyph";
 
 const NO_DRAG = { WebkitAppRegion: "no-drag" } as React.CSSProperties;
@@ -223,54 +207,15 @@ function MainDirectory({
   onSelectPage,
   appsUpdateAvailable = false,
 }: DirectoryProps) {
-  const { t, i18n } = useTranslation();
-  const { moneyShort } = useMoneyFormat();
+  const { t } = useTranslation();
   const { data: settings } = useSettingsQuery();
   const { hasUpdate } = useUpdate();
-  const {
-    appStatus,
-    todayCost,
-    todayTokens,
-    todayRequests,
-    todayHitRate,
-    authNeedsAttention,
-  } = useSidebarStatus();
+  const { appStatus } = useSidebarStatus();
   // 顺序跟应用页拖出来的一致
   const apps = orderAppIds(settings?.appOrder).filter(
     (app) => visibleApps[app],
   );
   const onAppPage = isAppPage(view);
-
-  // 选了的项里是 0 的不写（没配定价时金额总是 0）；命中率在今天还没有请求时不写；
-  // 全都没有就整个不显示。两项都有时只写数、上下两行（「今日」放进悬停和读屏）：
-  // 带上「今日」，换成新台币这类长币种后一行放不下，会把「用量统计」挤成省略号
-  const locale = getLocaleFromLanguage(getResolvedLang(i18n));
-  const todayValue = (item: SidebarTodayItem): string | null => {
-    switch (item) {
-      case "cost":
-        return todayCost > 0 ? moneyShort(todayCost) : null;
-      case "tokens":
-        return todayTokens > 0
-          ? formatTokensCompact(todayTokens, locale)
-          : null;
-      case "requests":
-        return todayRequests > 0
-          ? t("nav.todayRequests", { value: fmtInt(todayRequests, locale) })
-          : null;
-      case "hitRate":
-        return todayRequests > 0
-          ? t("nav.todayHitRate", { value: formatHitRatePercent(todayHitRate) })
-          : null;
-    }
-  };
-  const todayValues = resolveSidebarToday(settings?.usageDisplay)
-    .map(todayValue)
-    .filter((part): part is string => part != null);
-  const todayText =
-    todayValues.length > 0
-      ? t("nav.today", { value: todayValues.join(" · ") })
-      : undefined;
-  const todayTrailing = todayValues.length > 1 ? todayValues : todayText;
 
   const globals: {
     page: GlobalPage;
@@ -282,47 +227,25 @@ function MainDirectory({
   }[] = [
     {
       page: "projects",
-      label: t("nav.projects", { defaultValue: "Projects" }),
+      label: t("nav.projects", { defaultValue: "Home" }),
       icon: Gamepad2,
     },
     {
+      page: "discordHub",
+      label: t("nav.discordHub", { defaultValue: "Discord & AI Link" }),
+      icon: Link2,
+    },
+    {
       page: "orchestrator",
-      label: t("nav.orchestrator", { defaultValue: "Game Studio" }),
+      label: t("nav.orchestrator", { defaultValue: "Tasks" }),
       icon: Leaf,
     },
     {
       page: "gitWorkflow",
-      label: t("nav.gitWorkflow", { defaultValue: "Team Git & LFS" }),
+      label: t("nav.gitWorkflow", { defaultValue: "Team Git" }),
       icon: FolderGit2,
     },
-    {
-      page: "mcpBrowser",
-      label: t("nav.mcpBrowser", { defaultValue: "MCP Browser" }),
-      icon: Compass,
-    },
-    {
-      page: "skillBrowser",
-      label: t("nav.skillBrowser", { defaultValue: "Skill Browser" }),
-      icon: BookMarked,
-    },
     { page: "mcp", label: "MCP", icon: Server },
-    { page: "skills", label: t("nav.skills"), icon: SkillsIcon },
-    { page: "plugins", label: t("nav.plugins"), icon: Puzzle },
-    { page: "prompts", label: t("nav.prompts"), icon: BookOpen },
-    { page: "sessions", label: t("nav.sessions"), icon: History },
-    {
-      page: "auth",
-      label: t("nav.auth"),
-      icon: KeyRound,
-      alert: authNeedsAttention ? t("nav.authNeedsReauth") : undefined,
-    },
-    {
-      page: "usage",
-      label: t("nav.usage"),
-      icon: ChartColumn,
-      trailing: todayTrailing,
-      trailingLabel: todayText,
-    },
   ];
 
   const isGlobalSelected = (page: GlobalPage) =>
@@ -384,6 +307,11 @@ function MainDirectory({
           "my-1.5 h-px shrink-0 bg-border",
           collapsed ? "mx-auto w-rail-item" : "mx-4",
         )}
+      />
+
+      <SidebarAccountChip
+        collapsed={collapsed}
+        onClick={() => onSelectPage("permissions")}
       />
 
       <div

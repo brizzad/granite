@@ -109,6 +109,8 @@ import type { AppMode, StartupAttachFailure } from "@/types/proxy";
 import { DeepLinkImportDialog } from "@/components/DeepLinkImportDialog";
 import { OrchestratorPanel } from "@/components/leaf/OrchestratorPanel";
 import { ProjectsPanel } from "@/components/granite/ProjectsPanel";
+import { DiscordHubPanel } from "@/components/granite/DiscordHubPanel";
+import { TeamPermissionsPanel } from "@/components/granite/TeamPermissionsPanel";
 import { GitWorkflowPanel } from "@/components/granite/GitWorkflowPanel";
 import { McpBrowserPanel } from "@/components/granite/McpBrowserPanel";
 import { ClaudeSkillBrowserPanel } from "@/components/granite/ClaudeSkillBrowserPanel";
@@ -1802,6 +1804,10 @@ function App() {
     switch (currentView) {
       case "projects":
         return <ProjectsPanel onNavigate={(page) => setCurrentView(page)} />;
+      case "discordHub":
+        return <DiscordHubPanel />;
+      case "permissions":
+        return <TeamPermissionsPanel />;
       case "orchestrator":
         return (
           <OrchestratorPanel

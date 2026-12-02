@@ -16,6 +16,8 @@ export type AppPage =
 
 export type GlobalPage =
   | "projects"
+  | "discordHub"
+  | "permissions"
   | "orchestrator"
   | "gitWorkflow"
   | "mcpBrowser"
@@ -60,6 +62,8 @@ const APP_PAGES: AppPage[] = [
 
 const GLOBAL_PAGES: GlobalPage[] = [
   "projects",
+  "discordHub",
+  "permissions",
   "orchestrator",
   "gitWorkflow",
   "mcpBrowser",
@@ -113,9 +117,9 @@ export function appPageBelongsTo(page: AppPage, app: AppId): boolean {
 
 export function readStoredView(): View {
   try {
-    return parseView(localStorage.getItem(VIEW_STORAGE_KEY)) ?? "providers";
+    return parseView(localStorage.getItem(VIEW_STORAGE_KEY)) ?? "projects";
   } catch {
-    return "providers";
+    return "projects";
   }
 }
 

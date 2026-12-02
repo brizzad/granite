@@ -26,7 +26,9 @@ Thumbs.db
 .env
 .env.local
 
-# Godot cache (if a Godot project lives here)
+# Godot cache & custom Godot source tree
 .godot/
 .mono/
 export_presets.cfg
+godot-granite/
+godot-mcp-granite/node_modules/
