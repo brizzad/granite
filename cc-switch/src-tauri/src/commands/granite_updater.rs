@@ -200,6 +200,12 @@ pub async fn granite_studio_check_update(
                         n.contains("windows") && n.ends_with(".zip")
                     })
                 })
+                .or_else(|| {
+                    assets.iter().find(|a| {
+                        let n = a["name"].as_str().unwrap_or("").to_lowercase();
+                        n.contains("setup") && n.ends_with(".exe")
+                    })
+                })
         }
         #[cfg(not(target_os = "windows"))]
         {

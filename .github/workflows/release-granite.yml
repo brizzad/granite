@@ -49,7 +49,7 @@ jobs:
 
       - name: Install & build godot-mcp-granite
         working-directory: godot-mcp-granite
-        run: npm install && npm run build
+        run: npm install && npm run build && npm prune --omit=dev
 
       - name: Install frontend dependencies
         working-directory: cc-switch
@@ -66,7 +66,7 @@ jobs:
           args: ${{ matrix.args }}
           tagName: ${{ github.ref_name }}
           releaseName: "Granite ${{ github.ref_name }}"
-          releaseBody: "Granite v2.0.7 — Fixed Windows 'The string binding is invalid' GitHub sign-in error, streamlined teammate GUI (minimal sidebar, owner-only tools tucked into Settings), fixed AI MCP linking across Cursor, Windsurf, Claude Desktop, Claude Code, and Windows Node path resolution, and wired the Team Discord invite safely for existing members."
+          releaseBody: "Granite v2.0.8 — Bundled godot-mcp-granite runtime deps so Godot MCP works out-of-the-box in NSIS/AppImage installs, plus updater fallback to NSIS setup.exe when no All-In-One zip is present (in addition to all v2.0.7 Windows GitHub sign-in, decluttered UI, AI MCP linking, and Discord invite fixes)."
           releaseDraft: false
           prerelease: false
 

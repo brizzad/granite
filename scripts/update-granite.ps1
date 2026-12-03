@@ -130,15 +130,21 @@ function Invoke-GraniteUpdate {
         if (-not $asset) {
             $asset = $assets | Where-Object { $_.name -match "windows.*\.zip$" } | Select-Object -First 1
         }
+        $isExeInstaller = $false
         if (-not $asset) {
-            Write-Host "[ERROR] No Windows .zip asset found in release $latestTag!" -ForegroundColor Red
+            $asset = $assets | Where-Object { $_.name -match "setup.*\.exe$" } | Select-Object -First 1
+            if ($asset) { $isExeInstaller = $true }
+        }
+        if (-not $asset) {
+            Write-Host "[ERROR] No Windows .zip or setup .exe asset found in release $latestTag!" -ForegroundColor Red
             Write-Host "Available assets: $(($assets | ForEach-Object { $_.name }) -join ', ')" -ForegroundColor Yellow
             return 1
         }
 
         $tempRoot = Join-Path ([IO.Path]::GetTempPath()) ("gu-" + [Guid]::NewGuid().ToString("N").Substring(0, 8))
         New-Item -ItemType Directory -Path $tempRoot -Force | Out-Null
-        $zipPath = Join-Path $tempRoot "pkg.zip"
+        $dlFile = Join-Path $tempRoot $(if ($isExeInstaller) { [string]$asset.name } else { "pkg.zip" })
+        $zipPath = $dlFile
         $extractDir = Join-Path $tempRoot "ex"
 
         try {
@@ -181,6 +187,18 @@ function Invoke-GraniteUpdate {
 
             $ProgressPreference = "SilentlyContinue"
             Invoke-WebRequest -Uri $dlUrl -Headers $dlHeaders -OutFile $zipPath -UseBasicParsing -TimeoutSec 600
+
+            if ($isExeInstaller) {
+                Write-Host "[3/5] Running Granite $latestTag installer..." -ForegroundColor White
+                $proc = Start-Process -FilePath $zipPath -PassThru -Wait
+                if ($proc.ExitCode -ne 0) {
+                    Write-Host "[ERROR] Installer exited with code $($proc.ExitCode)." -ForegroundColor Red
+                    return $proc.ExitCode
+                }
+                Write-Host ""
+                Write-Host "Granite updated to $latestTag!" -ForegroundColor Green
+                return 0
+            }
 
             Write-Host "[3/5] Extracting package..." -ForegroundColor White
             Add-Type -AssemblyName System.IO.Compression.FileSystem
