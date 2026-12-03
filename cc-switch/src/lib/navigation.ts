@@ -35,6 +35,7 @@ export type GlobalPage =
 export type View = AppPage | GlobalPage | "settings";
 
 export type SettingsSection =
+  | "ownerTools"
   | "aiSetup"
   | "general"
   | "appConfig"
@@ -44,6 +45,7 @@ export type SettingsSection =
   | "about";
 
 export const SETTINGS_SECTIONS: SettingsSection[] = [
+  "ownerTools",
   "aiSetup",
   "general",
   "appConfig",

@@ -6,7 +6,6 @@ import {
   AtSign,
   Bot,
   Check,
-  CheckCircle2,
   ChevronDown,
   ChevronRight,
   Copy,
@@ -28,6 +27,7 @@ import {
   RefreshCw,
   RotateCcw,
   Send,
+  Settings,
   ShieldCheck,
   StickyNote,
   Terminal,
@@ -65,6 +65,7 @@ type HubTab = "chat" | "notes" | "github" | "mcp" | "setup";
 
 const LAST_REPO_KEY = "granite:git:lastRepo";
 const CUSTOM_AI_PATHS_KEY = "granite:ai:customPaths";
+const TEAM_DISCORD_INVITE_URL = "https://discord.gg/WrW9SvjHB";
 
 function loadCustomAiPaths(): Record<string, string> {
   try {
@@ -100,7 +101,7 @@ export function DiscordHubPanel() {
   const [loadingGh, setLoadingGh] = useState(false);
   const [config, setConfig] = useState<DiscordConfigPublic | null>(null);
   const [mcpInfo, setMcpInfo] = useState<GraniteMcpInfo | null>(null);
-  const [mcpInstalled, setMcpInstalled] = useState(false);
+  const [, setMcpInstalled] = useState(false);
 
   // Granite Notes state
   const [notes, setNotes] = useState<GraniteNote[]>([]);
@@ -671,7 +672,7 @@ export function DiscordHubPanel() {
             apps: baseApps(existingServers.godot?.apps),
             server: {
               type: "stdio",
-              command: "node",
+              command: mcpInfo.node_command || "node",
               args: [mcpInfo.godot_mcp_script],
             },
           });
@@ -691,6 +692,19 @@ export function DiscordHubPanel() {
     } finally {
       setLaunchingId(null);
     }
+  };
+
+  const handleOpenTeamDiscord = () => {
+    void settingsApi.openExternal(TEAM_DISCORD_INVITE_URL).catch(async () => {
+      try {
+        await navigator.clipboard.writeText(TEAM_DISCORD_INVITE_URL);
+        toast.info(
+          "Copied Team Discord invite link to clipboard (works even if you're already in the server).",
+        );
+      } catch {
+        toast.error(`Open in Discord: ${TEAM_DISCORD_INVITE_URL}`);
+      }
+    });
   };
 
   const handleLaunchGodot = async () => {
@@ -734,25 +748,38 @@ export function DiscordHubPanel() {
     <>
       <AppPageHeader
         icon={<Link2 className="h-5 w-5" strokeWidth={1.5} />}
-        title="Discord & AI Link"
-        subtitle="Shared Discord #ai-chat & #team-chat with Owner-Only AI Directives + Unified Granite MCP"
+        title={isOwner ? "Discord & AI Link" : "AI Link & Chat"}
+        subtitle="Launch your AI connected to Granite, view live activity, Godot notes, and GitHub"
         actions={
           <div className="flex items-center gap-2">
-            {isConnected ? (
-              <Badge className="gap-1 bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border border-emerald-500/30">
-                <CheckCircle2 className="h-3 w-3" />
-                Discord Linked
-              </Badge>
-            ) : (
+            {!isConnected && (
               <Badge variant="outline" className="text-amber-500 border-amber-500/40">
-                Not Linked
+                Discord Not Linked
               </Badge>
             )}
-            {mcpInstalled && (
-              <Badge className="gap-1 bg-primary/15 text-primary border border-primary/30">
-                <Plug className="h-3 w-3" />
-                MCP Ready
-              </Badge>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={handleOpenTeamDiscord}
+              className="h-8 gap-1.5 text-xs"
+              title="Open Team Discord server (safe if you're already a member)"
+            >
+              <ExternalLink className="h-3.5 w-3.5" />
+              <span>Open Discord</span>
+            </Button>
+            {isOwner && (
+              <Button
+                type="button"
+                size="sm"
+                variant={tab === "setup" ? "secondary" : "ghost"}
+                onClick={() => setTab(tab === "setup" ? "mcp" : "setup")}
+                className="h-8 gap-1.5 text-xs"
+                title="Discord Bot & Channel Configuration (Owner)"
+              >
+                <Settings className="h-3.5 w-3.5" />
+                <span>Discord Config</span>
+              </Button>
             )}
           </div>
         }
@@ -777,10 +804,14 @@ export function DiscordHubPanel() {
               value: "github",
               label: `GitHub${ghSummary ? ` (${ghSummary.pull_requests.length} PRs)` : ""}`,
             },
-            {
-              value: "setup",
-              label: isOwner ? "Discord Config (Owner)" : "Team Discord",
-            },
+            ...(!isConnected
+              ? [
+                  {
+                    value: "setup" as HubTab,
+                    label: isOwner ? "Discord Setup" : "Team Discord",
+                  },
+                ]
+              : []),
           ]}
         />
       </div>
@@ -1327,16 +1358,18 @@ export function DiscordHubPanel() {
                 </span>
               </div>
               <div className="flex flex-wrap items-center gap-2">
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  onClick={() => void pickRepoFolder()}
-                  className="h-7 gap-1.5 text-xs"
-                >
-                  <FolderOpen className="h-3.5 w-3.5" />
-                  Folder
-                </Button>
+                {(isOwner || !effectiveNotesRepo) && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={() => void pickRepoFolder()}
+                    className="h-7 gap-1.5 text-xs"
+                  >
+                    <FolderOpen className="h-3.5 w-3.5" />
+                    Folder
+                  </Button>
+                )}
                 <Button
                   type="button"
                   size="sm"
@@ -1425,86 +1458,6 @@ export function DiscordHubPanel() {
                           {m.ai_sender || m.author}
                         </Badge>
                         <span className="truncate text-fg-2">{m.content}</span>
-                      </div>
-                    ))}
-                  </div>
-                );
-              })()}
-            </div>
-
-            {/* Live Notes Sent From Godot */}
-            <div className="rounded-xl border border-border bg-surface p-4 space-y-2.5">
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2 text-xs font-semibold text-fg-1">
-                  <StickyNote className="h-4 w-4 text-amber-500" />
-                  <span>
-                    Notes Sent From Godot ({notes.filter((n) => !n.resolved).length} open)
-                  </span>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setTab("notes")}
-                  className="text-[11px] text-primary hover:underline"
-                >
-                  View All / Add Note →
-                </button>
-              </div>
-              {(() => {
-                const openNotes = notes.filter((n) => !n.resolved).slice(0, 5);
-                if (openNotes.length === 0) {
-                  return (
-                    <p className="text-xs text-fg-3">
-                      No open Godot notes right now. Right-click any scene, node, or asset in Godot Granite → <strong>Send Note to Granite...</strong> and it will appear here automatically.
-                    </p>
-                  );
-                }
-                return (
-                  <div className="space-y-1.5">
-                    {openNotes.map((n) => (
-                      <div
-                        key={n.id}
-                        className="flex items-center justify-between gap-2 rounded-lg border border-amber-500/25 bg-amber-500/5 px-3 py-2 text-xs"
-                      >
-                        <div className="min-w-0 space-y-0.5">
-                          <div className="flex items-center gap-1.5 flex-wrap">
-                            <Badge variant="outline" className="font-mono text-[10px] border-primary/40 text-primary">
-                              #{n.number || "?"}
-                            </Badge>
-                            <code className="font-mono font-semibold text-fg-1 truncate">
-                              {n.target}
-                            </code>
-                            <span className="text-[10px] text-fg-3">@{n.author}</span>
-                          </div>
-                          <p className="text-fg-2 line-clamp-2">{n.note}</p>
-                        </div>
-                        <div className="flex items-center gap-1 shrink-0">
-                          <Button
-                            type="button"
-                            size="sm"
-                            variant="outline"
-                            disabled={Boolean(busy)}
-                            onClick={() => {
-                              setTab("notes");
-                              setMentioningNoteId(n.id);
-                            }}
-                            className="h-7 gap-1 px-2 text-[11px]"
-                            title={`Ping someone with Note #${n.number}`}
-                          >
-                            <AtSign className="h-3 w-3" />
-                            Ping
-                          </Button>
-                          <Button
-                            type="button"
-                            size="sm"
-                            variant="outline"
-                            disabled={Boolean(busy)}
-                            onClick={() => void handleToggleResolveNote(n)}
-                            className="h-7 gap-1 px-2 text-[11px]"
-                          >
-                            <Check className="h-3 w-3" />
-                            Resolve
-                          </Button>
-                        </div>
                       </div>
                     ))}
                   </div>
@@ -1612,8 +1565,8 @@ export function DiscordHubPanel() {
               </div>
             </div>
 
-            {/* Collapsible Manual MCP JSON / CLI Snippets */}
-            {mcpInfo && (
+            {/* Collapsible Manual MCP JSON / CLI Snippets (Owner only) */}
+            {isOwner && mcpInfo && (
               <div className="rounded-xl border border-border bg-surface overflow-hidden">
                 <button
                   type="button"
@@ -1682,7 +1635,7 @@ export function DiscordHubPanel() {
                             const ocMcp: Record<string, unknown> = {
                               granite: { type: "local", command: [mcpInfo.python_command, ...mcpInfo.args], enabled: true },
                               ...(mcpInfo.godot_mcp_script
-                                ? { godot: { type: "local", command: ["node", mcpInfo.godot_mcp_script], enabled: true } }
+                                ? { godot: { type: "local", command: [mcpInfo.node_command || "node", mcpInfo.godot_mcp_script], enabled: true } }
                                 : {}),
                             };
                             void copyText("opencode", JSON.stringify({ mcp: ocMcp }, null, 2));
@@ -1698,7 +1651,7 @@ export function DiscordHubPanel() {
                             mcp: {
                               granite: { type: "local", command: [mcpInfo.python_command, ...mcpInfo.args], enabled: true },
                               ...(mcpInfo.godot_mcp_script
-                                ? { godot: { type: "local", command: ["node", mcpInfo.godot_mcp_script], enabled: true } }
+                                ? { godot: { type: "local", command: [mcpInfo.node_command || "node", mcpInfo.godot_mcp_script], enabled: true } }
                                 : {}),
                             },
                           },
@@ -1933,22 +1886,35 @@ export function DiscordHubPanel() {
                     One-Paste Team Onboarding
                   </h2>
                   <p className="text-xs text-fg-3">
-                    Teammates: paste Brizzad&apos;s invite code to link Team Discord in one click.
+                    Already in the Discord? Just paste Brizzad&apos;s{" "}
+                    <span className="font-mono">GRANITE-TEAM:</span> bridge code below — or open the server if you haven&apos;t joined yet.
                   </p>
                 </div>
-                {isConnected && isOwner && (
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
                   <Button
                     type="button"
                     size="sm"
                     variant="outline"
-                    disabled={Boolean(busy)}
-                    onClick={() => void handleCopyTeamInviteCode()}
-                    className="h-8 gap-1.5 text-xs shrink-0"
+                    onClick={handleOpenTeamDiscord}
+                    className="h-8 gap-1.5 text-xs"
                   >
-                    <Copy className="h-3.5 w-3.5" />
-                    Copy Team Invite Code
+                    <ExternalLink className="h-3.5 w-3.5" />
+                    Open / Join Discord Server
                   </Button>
-                )}
+                  {isConnected && isOwner && (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      disabled={Boolean(busy)}
+                      onClick={() => void handleCopyTeamInviteCode()}
+                      className="h-8 gap-1.5 text-xs"
+                    >
+                      <Copy className="h-3.5 w-3.5" />
+                      Copy Team Invite Code
+                    </Button>
+                  )}
+                </div>
               </div>
               <div className="flex gap-2">
                 <Input

@@ -28,9 +28,59 @@ pub fn open_url(app: &AppHandle, url: &str) -> Result<(), String> {
         return appimage::open_with_host_launcher(std::ffi::OsStr::new(url), &root);
     }
 
+    #[cfg(target_os = "windows")]
+    if windows_open::open_url(url).is_ok() {
+        return Ok(());
+    }
+
     app.opener()
         .open_url(url, None::<String>)
         .map_err(|e| e.to_string())
+}
+
+#[cfg(target_os = "windows")]
+mod windows_open {
+    use std::os::windows::process::CommandExt;
+    use std::process::{Command, Stdio};
+
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+    /// Open an http/https/mailto URL on Windows without calling `ShellExecuteExW`
+    /// directly on a non-STA Tokio worker thread (which can trigger Windows
+    /// `RPC_S_INVALID_STRING_BINDING` / "The string binding is invalid" errors).
+    pub(super) fn open_url(url: &str) -> Result<(), String> {
+        // 1. Delegate to Explorer's own STA shell process. `explorer.exe` receives
+        //    the URL as a single raw argument (no cmd.exe `&` / `%` parsing).
+        if Command::new("explorer.exe")
+            .arg(url)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()
+            .is_ok()
+        {
+            return Ok(());
+        }
+
+        // 2. Fallback: `cmd /c start "" "<url>"` with raw_arg so quotes stay intact.
+        let mut quoted = String::with_capacity(url.len() + 2);
+        quoted.push('"');
+        quoted.push_str(url);
+        quoted.push('"');
+        Command::new("cmd")
+            .arg("/c")
+            .arg("start")
+            .raw_arg("\"\"")
+            .raw_arg(quoted)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()
+            .map(|_| ())
+            .map_err(|e| format!("Failed to open URL via Windows shell: {e}"))
+    }
 }
 
 /// 用系统文件管理器打开目录（调用方负责保证目录已存在）。

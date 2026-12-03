@@ -249,6 +249,8 @@ async fn run_git_cmd(repo_path: Option<&str>, args: &[&str]) -> Result<(bool, St
         cmd.current_dir(dir);
     }
     cmd.args(args)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GCM_INTERACTIVE", "never")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -282,6 +284,7 @@ async fn sign_in_gh_cli(token: &str, login: &str) -> bool {
         "https",
         "--with-token",
     ])
+    .env("GH_PROMPT_DISABLED", "1")
     .stdin(Stdio::piped())
     .stdout(Stdio::null())
     .stderr(Stdio::null());
@@ -303,6 +306,7 @@ async fn sign_in_gh_cli(token: &str, login: &str) -> bool {
         let mut setup = Command::new("gh");
         setup
             .args(["auth", "setup-git"])
+            .env("GH_PROMPT_DISABLED", "1")
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
@@ -315,6 +319,8 @@ async fn sign_in_gh_cli(token: &str, login: &str) -> bool {
     let mut git_cred = Command::new("git");
     git_cred
         .args(["credential", "approve"])
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GCM_INTERACTIVE", "never")
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
@@ -486,6 +492,12 @@ pub async fn granite_gh_sign_in(
     let repo = game_repo
         .as_deref()
         .map(str::trim)
+        .map(|s| {
+            s.trim_start_matches("https://github.com/")
+                .trim_start_matches("http://github.com/")
+                .trim_end_matches('/')
+                .trim_end_matches(".git")
+        })
         .filter(|s| !s.is_empty())
         .unwrap_or(DEFAULT_GAME_REPO)
         .to_string();

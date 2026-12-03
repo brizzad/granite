@@ -1937,6 +1937,7 @@ function App() {
           onImportSuccess={handleImportSuccess}
           onOpenApps={() => setCurrentView("apps")}
           onOpenApp={selectApp}
+          onNavigate={(page) => setCurrentView(page)}
         />
       );
     }

@@ -66,7 +66,7 @@ jobs:
           args: ${{ matrix.args }}
           tagName: ${{ github.ref_name }}
           releaseName: "Granite ${{ github.ref_name }}"
-          releaseBody: "Granite v2.0.0 — Discord AI Mesh + Team Chat with Owner-Only Directives, Unified Granite MCP, GitHub Accounts & Profile Pics, Brizzad Permissions Manager, Godot Right-Click Notes, and Granite-guarded Godot MCP. Existing users receive this automatically via Granite's built-in auto-updater!"
+          releaseBody: "Granite v2.0.7 — Fixed Windows 'The string binding is invalid' GitHub sign-in error, streamlined teammate GUI (minimal sidebar, owner-only tools tucked into Settings), fixed AI MCP linking across Cursor, Windsurf, Claude Desktop, Claude Code, and Windows Node path resolution, and wired the Team Discord invite safely for existing members."
           releaseDraft: false
           prerelease: false
 

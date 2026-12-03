@@ -3,7 +3,6 @@ import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { toast } from "sonner";
 import {
   ArrowRight,
-  Bot,
   CheckCircle2,
   ExternalLink,
   FolderGit2,
@@ -27,8 +26,6 @@ import {
   GRANITE_NVIDIA_PROVIDER_ID,
   setupGodotGameTeam,
 } from "@/config/granitePresets";
-import { discordBridgeApi, type DiscordConfigPublic } from "@/lib/api/discordBridge";
-import { mcpApi } from "@/lib/api/mcp";
 import { providersApi } from "@/lib/api/providers";
 import { settingsApi } from "@/lib/api/settings";
 import {
@@ -40,6 +37,7 @@ import {
 import { gitWorkflowApi, type GraniteGitStatus } from "@/lib/api/gitWorkflow";
 import { leafOrchApi } from "@/lib/api/leaf";
 import type { GlobalPage } from "@/lib/navigation";
+import { useGraniteAccount } from "@/components/granite/GraniteAccountBadge";
 import { AppPageHeader } from "@/components/shell/AppPageHeader";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -98,8 +96,11 @@ interface ProjectsPanelProps {
 }
 
 export function ProjectsPanel({ onNavigate }: ProjectsPanelProps) {
+  const { account } = useGraniteAccount();
+  const isOwner = Boolean(account?.is_owner);
   const [projects, setProjects] = useState<GraniteProjectCard[]>(loadSavedProjects);
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [showBuiltInPrompt, setShowBuiltInPrompt] = useState(false);
   const [auth, setAuth] = useState<GithubAuthState | null>(null);
   const [gitStatus, setGitStatus] = useState<GraniteGitStatus | null>(null);
   const [teamCfg, setTeamCfg] = useState<TeamWorkspaceConfig | null>(null);
@@ -107,8 +108,6 @@ export function ProjectsPanel({ onNavigate }: ProjectsPanelProps) {
 
   const [prompt, setPrompt] = useState("");
   const [busy, setBusy] = useState<string | null>(null);
-  const [discordCfg, setDiscordCfg] = useState<DiscordConfigPublic | null>(null);
-  const [graniteMcpReady, setGraniteMcpReady] = useState(false);
 
   // OpenCode AI connection (disconnected by default until user explicitly connects)
   const [opencodeConnected, setOpencodeConnected] = useState(false);
@@ -187,15 +186,11 @@ export function ProjectsPanel({ onNavigate }: ProjectsPanelProps) {
   };
 
   const loadContext = useCallback(async (proj: GraniteProjectCard | null) => {
-    const [gh, dCfg, mcps] = await Promise.all([
+    const [gh] = await Promise.all([
       githubTeamApi.getAuth().catch(() => null),
-      discordBridgeApi.getConfig().catch(() => null),
-      mcpApi.getAllServers().catch(() => ({})),
       checkOpencodeStatus(),
     ]);
     setAuth(gh);
-    setDiscordCfg(dCfg);
-    setGraniteMcpReady(Boolean(mcps && "granite" in mcps));
     if (!proj) return;
 
     if (gh?.signed_in && proj.githubRepo) {
@@ -401,7 +396,7 @@ export function ProjectsPanel({ onNavigate }: ProjectsPanelProps) {
               >
                 All Projects
               </Button>
-            ) : (
+            ) : isOwner ? (
               <Button
                 type="button"
                 size="sm"
@@ -411,7 +406,7 @@ export function ProjectsPanel({ onNavigate }: ProjectsPanelProps) {
                 <Plus className="h-3.5 w-3.5" />
                 <span>Add Project</span>
               </Button>
-            )}
+            ) : null}
           </div>
         }
       />
@@ -419,57 +414,6 @@ export function ProjectsPanel({ onNavigate }: ProjectsPanelProps) {
       <div className="flex-1 overflow-y-auto px-6 py-5 space-y-5">
         {!selected ? (
           <div className="max-w-4xl space-y-5">
-            {/* Clean Discord & Unified MCP Status Bar */}
-            <div className="rounded-xl border border-border bg-surface p-4 flex flex-wrap items-center justify-between gap-3">
-              <div className="flex items-center gap-3 min-w-0">
-                <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary">
-                  <Link2 className="h-4 w-4" />
-                </div>
-                <div className="min-w-0">
-                  <div className="flex items-center gap-2 flex-wrap">
-                    <span className="text-sm font-semibold text-fg-1">
-                      Discord AI Mesh &amp; MCP
-                    </span>
-                    <Badge
-                      variant="outline"
-                      className={
-                        discordCfg?.has_bot_token && discordCfg?.ai_channel_id
-                          ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 text-[10px]"
-                          : "border-amber-500/30 bg-amber-500/10 text-amber-600 dark:text-amber-400 text-[10px]"
-                      }
-                    >
-                      {discordCfg?.has_bot_token && discordCfg?.ai_channel_id
-                        ? "Discord Linked"
-                        : "Discord Not Linked"}
-                    </Badge>
-                    <Badge
-                      variant="outline"
-                      className={
-                        graniteMcpReady
-                          ? "border-primary/30 bg-primary/10 text-primary text-[10px] gap-1"
-                          : "text-[10px] text-fg-3 gap-1"
-                      }
-                    >
-                      <Plug className="h-2.5 w-2.5" />
-                      {graniteMcpReady ? "Granite MCP Installed" : "MCP Not Installed"}
-                    </Badge>
-                  </div>
-                  <p className="text-xs text-fg-3 mt-0.5">
-                    Run your AI normally in any terminal or desktop app — Granite links everyone via Discord #ai-chat with owner-only directives.
-                  </p>
-                </div>
-              </div>
-              <Button
-                type="button"
-                size="sm"
-                onClick={() => onNavigate("discordHub")}
-                className="h-8 gap-1.5 shrink-0"
-              >
-                <MessageSquare className="h-3.5 w-3.5" />
-                Open Discord &amp; AI Link
-              </Button>
-            </div>
-
             {/* Projects Grid */}
             <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
             {projects.map((proj) => {
@@ -546,20 +490,6 @@ export function ProjectsPanel({ onNavigate }: ProjectsPanelProps) {
                       {gitStatus.branch}
                     </Badge>
                   )}
-                  {opencodeConnected ? (
-                    <Badge className="gap-1 bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border border-emerald-500/30">
-                      <Bot className="h-3 w-3" />
-                      OpenCode Connected · GLM-5.3-Flash
-                    </Badge>
-                  ) : (
-                    <Badge
-                      variant="outline"
-                      className="gap-1 text-amber-500 border-amber-500/40 bg-amber-500/10"
-                    >
-                      <Unplug className="h-3 w-3" />
-                      OpenCode Disconnected
-                    </Badge>
-                  )}
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2">
@@ -582,12 +512,11 @@ export function ProjectsPanel({ onNavigate }: ProjectsPanelProps) {
                   <Button
                     type="button"
                     size="sm"
-                    variant="outline"
-                    onClick={() => void handleLinkExistingFolder(selected)}
+                    onClick={() => onNavigate("discordHub")}
                     className="h-8 gap-1.5 text-xs"
                   >
-                    <FolderOpen className="h-3.5 w-3.5" />
-                    {selected.localPath ? "Change Folder" : "Link Folder"}
+                    <Link2 className="h-3.5 w-3.5" />
+                    Launch AI
                   </Button>
                   <Button
                     type="button"
@@ -597,8 +526,20 @@ export function ProjectsPanel({ onNavigate }: ProjectsPanelProps) {
                     className="h-8 gap-1.5 text-xs"
                   >
                     <FolderGit2 className="h-3.5 w-3.5" />
-                    Team Git & Chat
+                    Team Git
                   </Button>
+                  {(!selected.localPath || isOwner) && (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      onClick={() => void handleLinkExistingFolder(selected)}
+                      className="h-8 gap-1.5 text-xs text-fg-2"
+                    >
+                      <FolderOpen className="h-3.5 w-3.5" />
+                      {selected.localPath ? "Change Folder" : "Link Folder"}
+                    </Button>
+                  )}
                 </div>
               </div>
 
@@ -609,128 +550,12 @@ export function ProjectsPanel({ onNavigate }: ProjectsPanelProps) {
               )}
             </div>
 
-            {/* Recommended Workflow: Use Any External AI via MCP (No Built-In AI Required) */}
-            <div className="rounded-xl border border-primary/30 bg-primary/5 p-4 space-y-2.5">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
-                  <Plug className="h-4 w-4 text-primary shrink-0" />
-                  <div>
-                    <h3 className="text-xs font-semibold text-fg-1">
-                      Recommended: Use Any AI You Want via Granite MCP
-                    </h3>
-                    <p className="text-[11px] text-fg-3">
-                      You don&apos;t have to prompt inside Granite. Open your favorite AI (Cursor, Claude Code, Codex, OpenCode, Windsurf, Antigravity) in this project folder with Granite MCP connected.
-                    </p>
-                  </div>
-                </div>
-                <Button
-                  type="button"
-                  size="sm"
-                  onClick={() => onNavigate("discordHub")}
-                  className="h-8 gap-1.5 text-xs shrink-0"
-                >
-                  <Plug className="h-3.5 w-3.5" />
-                  Connect Any AI (MCP)
-                </Button>
-              </div>
-            </div>
-
-            {/* Simple OpenCode Connect / Disconnect Card */}
-            {!opencodeConnected ? (
-              <form
-                onSubmit={handleConnectOpencode}
-                className="rounded-xl border border-amber-500/40 bg-amber-500/5 p-4 space-y-3"
-              >
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-2">
-                    <Plug className="h-4 w-4 text-amber-500" />
-                    <div>
-                      <h3 className="text-xs font-semibold text-fg-1">
-                        Connect OpenCode AI to Start Prompting
-                      </h3>
-                      <p className="text-[11px] text-fg-3">
-                        OpenCode is disconnected by default. Paste your free NVIDIA API key once to connect GLM-5.3-Flash + Godot MCPs.
-                      </p>
-                    </div>
-                  </div>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    className="h-7 gap-1 text-xs"
-                    onClick={() =>
-                      void settingsApi.openExternal(
-                        "https://build.nvidia.com/settings/api-keys",
-                      )
-                    }
-                  >
-                    <KeyRound className="h-3 w-3" />
-                    Get Free NVIDIA Key
-                    <ExternalLink className="h-3 w-3 opacity-70" />
-                  </Button>
-                </div>
-
-                {opencodeCliInstalled === false && (
-                  <div className="rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-[11px] text-destructive">
-                    OpenCode CLI was not detected on PATH. Run{" "}
-                    <code className="font-mono font-semibold">
-                      npm install -g opencode-ai
-                    </code>{" "}
-                    in a terminal (or launch via <code className="font-mono">Launch Granite.bat</code>), then click Connect below.
-                  </div>
-                )}
-
-                <div className="flex flex-col gap-2 sm:flex-row">
-                  <Input
-                    type="password"
-                    value={nvidiaKeyInput}
-                    onChange={(e) => setNvidiaKeyInput(e.target.value)}
-                    placeholder="Paste NVIDIA API key (nvapi-...)"
-                    disabled={connectingOpencode}
-                    className="flex-1 h-9 text-xs"
-                  />
-                  <Button
-                    type="submit"
-                    size="sm"
-                    disabled={connectingOpencode || !nvidiaKeyInput.trim()}
-                    className="h-9 gap-1.5 shrink-0"
-                  >
-                    {connectingOpencode ? (
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                    ) : (
-                      <Plug className="h-3.5 w-3.5" />
-                    )}
-                    {connectingOpencode ? "Connecting..." : "Connect OpenCode"}
-                  </Button>
-                </div>
-              </form>
-            ) : (
-              <div className="flex items-center justify-between rounded-xl border border-emerald-500/25 bg-emerald-500/5 px-4 py-2.5 text-xs">
-                <div className="flex items-center gap-2 text-emerald-700 dark:text-emerald-400">
-                  <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
-                  <span>
-                    OpenCode AI is connected (NVIDIA GLM-5.3-Flash). Ready to prompt.
-                  </span>
-                </div>
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="ghost"
-                  onClick={handleDisconnectOpencode}
-                  className="h-7 gap-1 text-[11px] text-fg-3 hover:text-fg-1"
-                >
-                  <Unplug className="h-3 w-3" />
-                  Disconnect
-                </Button>
-              </div>
-            )}
-
             {/* Admin Game Idea Preview */}
             {teamCfg?.game_idea.trim() && (
               <div className="rounded-xl border border-primary/25 bg-primary/5 p-4 space-y-1.5">
                 <div className="flex items-center gap-1.5 text-xs font-semibold text-fg-1">
                   <Megaphone className="h-3.5 w-3.5 text-primary" />
-                  <span>Game Idea (Auto-Loaded into Your AI)</span>
+                  <span>Game Idea</span>
                 </div>
                 <p className="text-xs text-fg-2 whitespace-pre-wrap line-clamp-4">
                   {teamCfg.game_idea}
@@ -738,84 +563,182 @@ export function ProjectsPanel({ onNavigate }: ProjectsPanelProps) {
               </div>
             )}
 
-            {/* Main Prompt Box */}
-            <div className="rounded-xl border border-border bg-surface p-5 space-y-4">
-              <div className="space-y-1">
-                <h2 className="text-sm font-semibold text-fg-1">
-                  Prompt Towards {selected.name}
-                </h2>
-                <p className="text-xs text-fg-3">
-                  Everything is auto-configured: Godot 4 C# rules, Godot MCP, Admin Game Idea, your AI file scope, and the live AI Team Group Chat.
-                </p>
-              </div>
-
-              <div className="flex flex-wrap gap-1.5">
-                {[
-                  { label: "New C# Feature", prefix: "/godot " },
-                  { label: "3D Blender Asset", prefix: "/asset " },
-                  { label: "Fix a Bug", prefix: "/fix " },
-                ].map((chip) => (
-                  <button
-                    key={chip.label}
-                    type="button"
-                    onClick={() =>
-                      setPrompt((prev) =>
-                        prev.startsWith(chip.prefix)
-                          ? prev
-                          : `${chip.prefix}${prev}`,
-                      )
-                    }
-                    className="rounded-full border border-border bg-subtle/60 px-2.5 py-1 text-[11px] text-fg-2 hover:border-primary/50 hover:text-fg-1"
-                  >
-                    + {chip.label}
-                  </button>
-                ))}
-              </div>
-
-              <Textarea
-                rows={5}
-                placeholder="e.g. /godot Add a stamina bar and sprint mechanic to PlayerController.cs with a C# signal when stamina hits 0"
-                value={prompt}
-                onChange={(e) => setPrompt(e.target.value)}
-                className="text-sm"
-              />
-
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2 text-xs text-fg-3">
-                  <MessageSquare className="h-3.5 w-3.5" />
-                  <span>
-                    {recentChat.length} AI Group Chat message(s) synced
-                  </span>
+            {/* Owner-only Built-in OpenCode Prompt (collapsed unless connected or toggled) */}
+            {isOwner && (
+              <div className="space-y-3">
+                {!opencodeConnected && !showBuiltInPrompt ? (
                   <button
                     type="button"
-                    onClick={() => void loadContext(selected)}
-                    className="hover:text-fg-1"
-                    title="Refresh context"
+                    onClick={() => setShowBuiltInPrompt(true)}
+                    className="text-xs text-fg-3 hover:text-fg-1 underline-offset-4 hover:underline"
                   >
-                    <RefreshCw className="h-3 w-3" />
+                    Show built-in OpenCode prompt (Owner)
                   </button>
-                </div>
+                ) : (
+                  <>
+                    {!opencodeConnected ? (
+                      <form
+                        onSubmit={handleConnectOpencode}
+                        className="rounded-xl border border-border bg-surface p-4 space-y-3"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex items-center gap-2">
+                            <Plug className="h-4 w-4 text-primary" />
+                            <div>
+                              <h3 className="text-xs font-semibold text-fg-1">
+                                Connect Built-in OpenCode Prompt
+                              </h3>
+                              <p className="text-[11px] text-fg-3">
+                                Paste your NVIDIA API key to prompt GLM-5.3-Flash directly from Home.
+                              </p>
+                            </div>
+                          </div>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            className="h-7 gap-1 text-xs"
+                            onClick={() =>
+                              void settingsApi.openExternal(
+                                "https://build.nvidia.com/settings/api-keys",
+                              )
+                            }
+                          >
+                            <KeyRound className="h-3 w-3" />
+                            Get Free NVIDIA Key
+                            <ExternalLink className="h-3 w-3 opacity-70" />
+                          </Button>
+                        </div>
 
-                <Button
-                  type="button"
-                  disabled={
-                    Boolean(busy) ||
-                    !prompt.trim() ||
-                    !selected.localPath ||
-                    !opencodeConnected
-                  }
-                  onClick={() => void handleStartPrompt()}
-                  className="gap-1.5"
-                >
-                  {busy ? (
-                    <Loader2 className="h-4 w-4 animate-spin" />
-                  ) : (
-                    <Send className="h-4 w-4" />
-                  )}
-                  <span>Start Vibecoding</span>
-                </Button>
+                        {opencodeCliInstalled === false && (
+                          <div className="rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-[11px] text-destructive">
+                            OpenCode CLI was not detected on PATH. Run{" "}
+                            <code className="font-mono font-semibold">
+                              npm install -g opencode-ai
+                            </code>{" "}
+                            in a terminal, then click Connect below.
+                          </div>
+                        )}
+
+                        <div className="flex flex-col gap-2 sm:flex-row">
+                          <Input
+                            type="password"
+                            value={nvidiaKeyInput}
+                            onChange={(e) => setNvidiaKeyInput(e.target.value)}
+                            placeholder="Paste NVIDIA API key (nvapi-...)"
+                            disabled={connectingOpencode}
+                            className="flex-1 h-9 text-xs"
+                          />
+                          <Button
+                            type="submit"
+                            size="sm"
+                            disabled={connectingOpencode || !nvidiaKeyInput.trim()}
+                            className="h-9 gap-1.5 shrink-0"
+                          >
+                            {connectingOpencode ? (
+                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                            ) : (
+                              <Plug className="h-3.5 w-3.5" />
+                            )}
+                            {connectingOpencode ? "Connecting..." : "Connect OpenCode"}
+                          </Button>
+                        </div>
+                      </form>
+                    ) : (
+                      <>
+                        <div className="flex items-center justify-between rounded-xl border border-emerald-500/25 bg-emerald-500/5 px-4 py-2.5 text-xs">
+                          <div className="flex items-center gap-2 text-emerald-700 dark:text-emerald-400">
+                            <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+                            <span>
+                              OpenCode AI connected (NVIDIA GLM-5.3-Flash)
+                            </span>
+                          </div>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="ghost"
+                            onClick={handleDisconnectOpencode}
+                            className="h-7 gap-1 text-[11px] text-fg-3 hover:text-fg-1"
+                          >
+                            <Unplug className="h-3 w-3" />
+                            Disconnect
+                          </Button>
+                        </div>
+
+                        <div className="rounded-xl border border-border bg-surface p-5 space-y-4">
+                          <div className="flex flex-wrap gap-1.5">
+                            {[
+                              { label: "New C# Feature", prefix: "/godot " },
+                              { label: "3D Blender Asset", prefix: "/asset " },
+                              { label: "Fix a Bug", prefix: "/fix " },
+                            ].map((chip) => (
+                              <button
+                                key={chip.label}
+                                type="button"
+                                onClick={() =>
+                                  setPrompt((prev) =>
+                                    prev.startsWith(chip.prefix)
+                                      ? prev
+                                      : `${chip.prefix}${prev}`,
+                                  )
+                                }
+                                className="rounded-full border border-border bg-subtle/60 px-2.5 py-1 text-[11px] text-fg-2 hover:border-primary/50 hover:text-fg-1"
+                              >
+                                + {chip.label}
+                              </button>
+                            ))}
+                          </div>
+
+                          <Textarea
+                            rows={4}
+                            placeholder="e.g. /godot Add a stamina bar and sprint mechanic to PlayerController.cs"
+                            value={prompt}
+                            onChange={(e) => setPrompt(e.target.value)}
+                            className="text-sm"
+                          />
+
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex items-center gap-2 text-xs text-fg-3">
+                              <MessageSquare className="h-3.5 w-3.5" />
+                              <span>
+                                {recentChat.length} AI Group Chat message(s) synced
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => void loadContext(selected)}
+                                className="hover:text-fg-1"
+                                title="Refresh context"
+                              >
+                                <RefreshCw className="h-3 w-3" />
+                              </button>
+                            </div>
+
+                            <Button
+                              type="button"
+                              disabled={
+                                Boolean(busy) ||
+                                !prompt.trim() ||
+                                !selected.localPath ||
+                                !opencodeConnected
+                              }
+                              onClick={() => void handleStartPrompt()}
+                              className="gap-1.5"
+                            >
+                              {busy ? (
+                                <Loader2 className="h-4 w-4 animate-spin" />
+                              ) : (
+                                <Send className="h-4 w-4" />
+                              )}
+                              <span>Start Prompt</span>
+                            </Button>
+                          </div>
+                        </div>
+                      </>
+                    )}
+                  </>
+                )}
               </div>
-            </div>
+            )}
           </div>
         )}
       </div>

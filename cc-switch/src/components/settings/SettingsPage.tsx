@@ -8,13 +8,19 @@ import {
   type ComponentType,
 } from "react";
 import {
+  ChevronRight,
+  Compass,
   Database,
   Folder,
   FolderOpen,
   Globe,
   Info,
+  LayoutGrid,
+  Leaf,
   Loader2,
   Route,
+  Server,
+  Shield,
   SlidersHorizontal,
   Sparkles,
 } from "lucide-react";
@@ -30,7 +36,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { settingsApi, type AppId } from "@/lib/api";
 import { useSettingsQuery } from "@/lib/query";
-import type { SettingsSection } from "@/lib/navigation";
+import type { GlobalPage, SettingsSection } from "@/lib/navigation";
 import { AppPageHeader } from "@/components/shell/AppPageHeader";
 import { DirectoryInput } from "@/components/settings/DirectorySettings";
 import { ImportExportSection } from "@/components/settings/ImportExportSection";
@@ -61,6 +67,7 @@ const SECTION_ICON: Record<
   SettingsSection,
   ComponentType<{ className?: string; strokeWidth?: number | string }>
 > = {
+  ownerTools: Shield,
   aiSetup: Sparkles,
   general: SlidersHorizontal,
   appConfig: Folder,
@@ -79,6 +86,8 @@ interface SettingsPageProps {
   onOpenApps: () => void;
   /** 本地路由 →「正在使用路由的应用」的「前往」 */
   onOpenApp: (app: AppId) => void;
+  /** Navigate to tucked-away owner/admin pages from Settings */
+  onNavigate?: (page: GlobalPage) => void;
 }
 
 /**
@@ -91,6 +100,7 @@ export function SettingsPage({
   onImportSuccess,
   onOpenApps,
   onOpenApp,
+  onNavigate,
 }: SettingsPageProps) {
   const { t } = useTranslation();
   const { account } = useGraniteAccount();
@@ -377,6 +387,96 @@ export function SettingsPage({
     (initialAppConfigDir?.trim() || undefined);
 
   const renderSection = () => {
+    if (effectiveSection === "ownerTools" && isOwner) {
+      return (
+        <>
+          <SettingsBlock title="Team & Permissions">
+            <SettingsCard>
+              <SettingsRow
+                label="Team Permissions & Roles"
+                description="Manage team members, roles, and what each teammate can modify."
+                control={
+                  <Button
+                    variant="quiet"
+                    size="compact"
+                    onClick={() => onNavigate?.("permissions")}
+                  >
+                    <Shield className="h-3.5 w-3.5" />
+                    Open
+                    <ChevronRight className="h-3.5 w-3.5" />
+                  </Button>
+                }
+              />
+            </SettingsCard>
+          </SettingsBlock>
+
+          <SettingsBlock title="Owner Workspace Tools">
+            <SettingsCard>
+              <SettingsRow
+                label="Tasks (Orchestrator)"
+                description="Multi-agent orchestrator runs and task logs."
+                control={
+                  <Button
+                    variant="quiet"
+                    size="compact"
+                    onClick={() => onNavigate?.("orchestrator")}
+                  >
+                    <Leaf className="h-3.5 w-3.5" />
+                    Open
+                    <ChevronRight className="h-3.5 w-3.5" />
+                  </Button>
+                }
+              />
+              <SettingsRow
+                label="MCP Browser"
+                description="Browse and install curated MCP servers for the team."
+                control={
+                  <Button
+                    variant="quiet"
+                    size="compact"
+                    onClick={() => onNavigate?.("mcpBrowser")}
+                  >
+                    <Compass className="h-3.5 w-3.5" />
+                    Open
+                    <ChevronRight className="h-3.5 w-3.5" />
+                  </Button>
+                }
+              />
+              <SettingsRow
+                label="MCP Servers"
+                description="Inspect and sync installed MCP server configurations."
+                control={
+                  <Button
+                    variant="quiet"
+                    size="compact"
+                    onClick={() => onNavigate?.("mcp")}
+                  >
+                    <Server className="h-3.5 w-3.5" />
+                    Open
+                    <ChevronRight className="h-3.5 w-3.5" />
+                  </Button>
+                }
+              />
+              <SettingsRow
+                label="AI Apps & Providers"
+                description="Manage installed AI CLIs, provider keys, and app visibility."
+                control={
+                  <Button
+                    variant="quiet"
+                    size="compact"
+                    onClick={onOpenApps}
+                  >
+                    <LayoutGrid className="h-3.5 w-3.5" />
+                    Open
+                    <ChevronRight className="h-3.5 w-3.5" />
+                  </Button>
+                }
+              />
+            </SettingsCard>
+          </SettingsBlock>
+        </>
+      );
+    }
     if (effectiveSection === "aiSetup") {
       return <AiSetupSection />;
     }
@@ -388,6 +488,7 @@ export function SettingsPage({
             settings={settings}
             onAutoSave={handleAutoSave}
             onOpenApps={onOpenApps}
+            isOwner={isOwner}
           />
         );
       case "appConfig":
@@ -564,7 +665,11 @@ export function SettingsPage({
     <>
       <AppPageHeader
         icon={<SectionIcon className="h-5 w-5" strokeWidth={1.5} />}
-        title={t(`settings.sections.${section}`)}
+        title={
+          effectiveSection === "ownerTools"
+            ? t("settings.sections.ownerTools", { defaultValue: "Owner Tools" })
+            : t(`settings.sections.${effectiveSection}`)
+        }
       />
       <div
         ref={scrollRef}

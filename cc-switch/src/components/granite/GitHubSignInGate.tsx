@@ -48,6 +48,9 @@ function syncProjectPathToStorage(projectPath: string, gameRepo: string) {
   }
 }
 
+const GITHUB_TOKEN_URL =
+  "https://github.com/settings/tokens/new?scopes=repo,read:org,workflow&description=Granite+Game+Studio";
+
 export function GitHubSignInGate() {
   const [checked, setChecked] = useState(false);
   const [open, setOpen] = useState(false);
@@ -177,11 +180,18 @@ export function GitHubSignInGate() {
             variant="outline"
             size="sm"
             className="w-full gap-1.5"
-            onClick={() =>
-              void settingsApi.openExternal(
-                "https://github.com/settings/tokens/new?scopes=repo,read:org,workflow&description=Granite+Game+Studio",
-              )
-            }
+            onClick={() => {
+              void settingsApi.openExternal(GITHUB_TOKEN_URL).catch(async () => {
+                try {
+                  await navigator.clipboard.writeText(GITHUB_TOKEN_URL);
+                  toast.info(
+                    "Couldn't open browser automatically — GitHub token link copied to clipboard.",
+                  );
+                } catch {
+                  setError(`Open this link in your browser: ${GITHUB_TOKEN_URL}`);
+                }
+              });
+            }}
           >
             <ExternalLink className="h-3.5 w-3.5" />
             1. Open GitHub to Generate Token (1 Click)

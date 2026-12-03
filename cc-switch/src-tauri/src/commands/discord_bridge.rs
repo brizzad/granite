@@ -77,6 +77,7 @@ pub struct DiscordMessage {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GraniteMcpInfo {
     pub python_command: String,
+    pub node_command: String,
     pub script_path: String,
     pub args: Vec<String>,
     pub godot_mcp_script: Option<String>,
@@ -524,6 +525,169 @@ fn python_cmd_name() -> String {
     }
 }
 
+fn node_cmd_name() -> String {
+    if let Some(found) = find_in_path(&["node"]) {
+        return found.to_string_lossy().to_string();
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let mut extra = vec![PathBuf::from(r"C:\Program Files\nodejs\node.exe")];
+        if let Ok(local) = std::env::var("LOCALAPPDATA") {
+            extra.push(Path::new(&local).join("Programs").join("nodejs").join("node.exe"));
+        }
+        if let Ok(pf86) = std::env::var("ProgramFiles(x86)") {
+            extra.push(Path::new(&pf86).join("nodejs").join("node.exe"));
+        }
+        for p in extra {
+            if p.is_file() {
+                return p.to_string_lossy().to_string();
+            }
+        }
+    }
+    "node".to_string()
+}
+
+fn sync_mcp_servers_into_json_file(
+    path: &Path,
+    py: &str,
+    granite_script: &str,
+    node: &str,
+    godot_script: Option<&str>,
+) {
+    let mut root: serde_json::Value = if path.is_file() {
+        match std::fs::read_to_string(path) {
+            Ok(raw) if !raw.trim().is_empty() => {
+                match serde_json::from_str::<serde_json::Value>(&raw) {
+                    Ok(v) if v.is_object() => v,
+                    _ => return, // Never clobber malformed user JSON
+                }
+            }
+            Ok(_) => serde_json::json!({}),
+            Err(_) => return,
+        }
+    } else {
+        serde_json::json!({})
+    };
+
+    let Some(obj) = root.as_object_mut() else {
+        return;
+    };
+    let servers = obj
+        .entry("mcpServers".to_string())
+        .or_insert_with(|| serde_json::Value::Object(serde_json::Map::new()));
+    let Some(servers_map) = servers.as_object_mut() else {
+        return;
+    };
+
+    servers_map.insert(
+        "granite".to_string(),
+        serde_json::json!({
+            "command": py,
+            "args": [granite_script],
+        }),
+    );
+    if let Some(gmcp) = godot_script {
+        servers_map.insert(
+            "godot".to_string(),
+            serde_json::json!({
+                "command": node,
+                "args": [gmcp],
+            }),
+        );
+    }
+
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Ok(pretty) = serde_json::to_string_pretty(&root) {
+        let tmp = path.with_extension("json.granite.tmp");
+        if std::fs::write(&tmp, pretty).is_ok() {
+            let _ = std::fs::rename(&tmp, path);
+        }
+    }
+}
+
+fn claude_desktop_config_path() -> Option<PathBuf> {
+    #[cfg(target_os = "windows")]
+    {
+        dirs::config_dir().map(|d| d.join("Claude").join("claude_desktop_config.json"))
+    }
+    #[cfg(target_os = "macos")]
+    {
+        dirs::config_dir().map(|d| d.join("Claude").join("claude_desktop_config.json"))
+    }
+    #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
+    {
+        dirs::config_dir().map(|d| d.join("Claude").join("claude_desktop_config.json"))
+    }
+}
+
+fn sync_native_ai_mcp_configs(app: &tauri::AppHandle, app_id: &str, project_dir: &Path) {
+    let py = python_cmd_name();
+    let node = node_cmd_name();
+    let granite_script = find_granite_mcp_script(app).to_string_lossy().to_string();
+    let godot_script = find_godot_mcp_script(app).map(|p| p.to_string_lossy().to_string());
+    let is_project_dir =
+        project_dir.join(".git").exists() || project_dir.join("project.godot").is_file();
+
+    match app_id {
+        "cursor" => {
+            if let Some(home) = dirs::home_dir() {
+                sync_mcp_servers_into_json_file(
+                    &home.join(".cursor").join("mcp.json"),
+                    &py,
+                    &granite_script,
+                    &node,
+                    godot_script.as_deref(),
+                );
+            }
+            if is_project_dir {
+                sync_mcp_servers_into_json_file(
+                    &project_dir.join(".cursor").join("mcp.json"),
+                    &py,
+                    &granite_script,
+                    &node,
+                    godot_script.as_deref(),
+                );
+            }
+        }
+        "windsurf" => {
+            if let Some(home) = dirs::home_dir() {
+                sync_mcp_servers_into_json_file(
+                    &home.join(".codeium").join("windsurf").join("mcp_config.json"),
+                    &py,
+                    &granite_script,
+                    &node,
+                    godot_script.as_deref(),
+                );
+            }
+        }
+        "claude-desktop" => {
+            if let Some(cfg_path) = claude_desktop_config_path() {
+                sync_mcp_servers_into_json_file(
+                    &cfg_path,
+                    &py,
+                    &granite_script,
+                    &node,
+                    godot_script.as_deref(),
+                );
+            }
+        }
+        "claude" => {
+            if is_project_dir {
+                sync_mcp_servers_into_json_file(
+                    &project_dir.join(".mcp.json"),
+                    &py,
+                    &granite_script,
+                    &node,
+                    godot_script.as_deref(),
+                );
+            }
+        }
+        _ => {}
+    }
+}
+
 #[tauri::command]
 pub async fn granite_discord_get_config() -> Result<DiscordConfigPublic, String> {
     let path = discord_config_path()?;
@@ -810,6 +974,7 @@ pub async fn granite_discord_post_message(
 #[tauri::command]
 pub async fn granite_mcp_get_info(app: tauri::AppHandle) -> Result<GraniteMcpInfo, String> {
     let py = python_cmd_name();
+    let node = node_cmd_name();
     let script = find_granite_mcp_script(&app);
     let script_str = script.to_string_lossy().to_string();
     let godot_mcp_script = find_godot_mcp_script(&app).map(|p| p.to_string_lossy().to_string());
@@ -827,7 +992,7 @@ pub async fn granite_mcp_get_info(app: tauri::AppHandle) -> Result<GraniteMcpInf
         servers_obj.insert(
             "godot".to_string(),
             serde_json::json!({
-                "command": "node",
+                "command": node,
                 "args": [gmcp]
             }),
         );
@@ -840,7 +1005,7 @@ pub async fn granite_mcp_get_info(app: tauri::AppHandle) -> Result<GraniteMcpInf
 
     let claude_cli_command = if let Some(ref gmcp) = godot_mcp_script {
         format!(
-            "claude mcp add granite -- \"{py}\" \"{script_str}\"\nclaude mcp add godot -- node \"{gmcp}\""
+            "claude mcp add granite -- \"{py}\" \"{script_str}\"\nclaude mcp add godot -- \"{node}\" \"{gmcp}\""
         )
     } else {
         format!("claude mcp add granite -- \"{py}\" \"{script_str}\"")
@@ -848,6 +1013,7 @@ pub async fn granite_mcp_get_info(app: tauri::AppHandle) -> Result<GraniteMcpInf
 
     Ok(GraniteMcpInfo {
         python_command: py,
+        node_command: node,
         script_path: script_str.clone(),
         args: vec![script_str],
         godot_mcp_script,
@@ -900,6 +1066,18 @@ pub async fn granite_discord_import_invite_code(
 ) -> Result<DiscordConfigPublic, String> {
     use base64::Engine;
     let trimmed = invite_code.trim();
+    let lower = trimmed.to_lowercase();
+    if lower.contains("discord.gg/") || lower.contains("discord.com/invite/") {
+        let cfg = load_discord_config_raw().unwrap_or_default();
+        if !cfg.bot_token.trim().is_empty() && !cfg.ai_channel_id.trim().is_empty() {
+            let path = discord_config_path()?;
+            return Ok(to_public(&cfg, &path));
+        }
+        return Err(
+            "That's the Discord server invite link (use 'Open Team Discord' to open/join the server). To connect Granite's AI bridge, paste the GRANITE-TEAM:... code from @brizzad."
+                .to_string(),
+        );
+    }
     let payload = trimmed
         .strip_prefix("GRANITE-TEAM:")
         .ok_or_else(|| "Invalid invite code. It must start with `GRANITE-TEAM:`.".to_string())?;
@@ -1797,6 +1975,7 @@ pub async fn granite_detect_ai_apps(
 
 #[tauri::command]
 pub async fn granite_launch_ai_app(
+    app: tauri::AppHandle,
     app_id: String,
     executable_path: Option<String>,
     project_dir: Option<String>,
@@ -1815,6 +1994,7 @@ pub async fn granite_launch_ai_app(
         })?;
 
     let dir = resolve_launch_project_dir(project_dir);
+    sync_native_ai_mcp_configs(&app, &app_id, &dir);
     let is_terminal = matches!(app_id.as_str(), "opencode" | "claude" | "codex" | "gemini");
     let py = python_cmd_name();
     let godot_bin = find_bundled_godot_binary();

@@ -5,6 +5,8 @@ import { toast } from "sonner";
 import {
   Bot,
   Check,
+  ChevronDown,
+  ChevronRight,
   Crown,
   ExternalLink,
   FileText,
@@ -60,6 +62,7 @@ export function GitHubAdminSection({
 }: GitHubAdminSectionProps) {
   const [auth, setAuth] = useState<GithubAuthState | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
+  const [adminExpanded, setAdminExpanded] = useState(false);
 
   // Sign-in dialog
   const [signInOpen, setSignInOpen] = useState(false);
@@ -454,16 +457,18 @@ export function GitHubAdminSection({
         <div className="flex flex-wrap items-center gap-2">
           {auth?.signed_in ? (
             <>
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                disabled={Boolean(busy)}
-                onClick={() => void handleClonePrivateGameRepo()}
-                className="h-8 gap-1.5 text-xs"
-              >
-                Clone Game Repo
-              </Button>
+              {(!repoPath.trim() || auth.is_admin) && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={Boolean(busy)}
+                  onClick={() => void handleClonePrivateGameRepo()}
+                  className="h-8 gap-1.5 text-xs"
+                >
+                  Clone Game Repo
+                </Button>
+              )}
               {currentBranch &&
                 currentBranch !== "main" &&
                 currentBranch !== "master" && (
@@ -714,22 +719,34 @@ export function GitHubAdminSection({
         </div>
       )}
 
-      {/* ADMIN-ONLY CONTROL CENTER */}
+      {/* ADMIN-ONLY CONTROL CENTER (collapsible to reduce visual clutter) */}
       {auth?.signed_in && auth.is_admin && (
-        <div className="rounded-xl border border-amber-500/35 bg-surface p-5 space-y-5">
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border pb-3">
+        <div className="rounded-xl border border-amber-500/35 bg-surface overflow-hidden">
+          <button
+            type="button"
+            onClick={() => setAdminExpanded((v) => !v)}
+            className="flex w-full items-center justify-between gap-2 px-5 py-3.5 text-left hover:bg-subtle/40 transition-colors"
+          >
             <div className="flex items-center gap-2">
-              <Crown className="h-4 w-4 text-amber-500" />
+              <Crown className="h-4 w-4 text-amber-500 shrink-0" />
               <div>
                 <h3 className="text-sm font-semibold text-fg-1">
-                  Admin Control Center (Only Visible to You)
+                  Admin Control Center (Owner Only)
                 </h3>
                 <p className="text-xs text-fg-3">
-                  Manage team access, broadcast the Game Idea to every teammate's AI, and lock down which files each AI can edit.
+                  Manage collaborators, broadcast Game Idea, and set AI file scopes
                 </p>
               </div>
             </div>
-          </div>
+            {adminExpanded ? (
+              <ChevronDown className="h-4 w-4 text-fg-3 shrink-0" />
+            ) : (
+              <ChevronRight className="h-4 w-4 text-fg-3 shrink-0" />
+            )}
+          </button>
+
+          {adminExpanded && (
+            <div className="border-t border-border p-5 space-y-5">
 
           {/* 1. Team Collaborators */}
           <div className="space-y-2.5">
@@ -905,6 +922,8 @@ export function GitHubAdminSection({
               Broadcast to All Teammates' AIs
             </Button>
           </div>
+            </div>
+          )}
         </div>
       )}
 
@@ -925,11 +944,20 @@ export function GitHubAdminSection({
               type="button"
               size="sm"
               variant="outline"
-              onClick={() =>
-                void settingsApi.openExternal(
-                  "https://github.com/settings/tokens/new?scopes=repo&description=Granite+Game+Studio",
-                )
-              }
+              onClick={() => {
+                const tokenUrl =
+                  "https://github.com/settings/tokens/new?scopes=repo&description=Granite+Game+Studio";
+                void settingsApi.openExternal(tokenUrl).catch(async () => {
+                  try {
+                    await navigator.clipboard.writeText(tokenUrl);
+                    toast.info(
+                      "Couldn't open browser automatically — GitHub token link copied to clipboard.",
+                    );
+                  } catch {
+                    toast.error(`Open in your browser: ${tokenUrl}`);
+                  }
+                });
+              }}
               className="w-full gap-1.5"
             >
               <ExternalLink className="h-3.5 w-3.5" />

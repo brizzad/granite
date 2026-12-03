@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useState } from "react";
-import { invoke } from "@tauri-apps/api/core";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { toast } from "sonner";
 import {
@@ -7,12 +6,10 @@ import {
   ArrowDownToLine,
   ArrowUpFromLine,
   CheckCircle2,
-  Download,
   FolderGit2,
   FolderOpen,
   GitBranch,
   GitCommitHorizontal,
-  Loader2,
   Lock,
   Plus,
   RefreshCw,
@@ -25,6 +22,7 @@ import {
   type GraniteGitStatus,
 } from "@/lib/api/gitWorkflow";
 import { GitHubAdminSection } from "@/components/granite/GitHubAdminSection";
+import { useGraniteAccount } from "@/components/granite/GraniteAccountBadge";
 import { AppPageHeader } from "@/components/shell/AppPageHeader";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -44,8 +42,9 @@ const LAST_REPO_KEY = "granite:git:lastRepo";
 const TEAMMATE_NAME_KEY = "granite:git:teammateName";
 
 export function GitWorkflowPanel() {
-  const [isCheckingUpdate, setIsCheckingUpdate] = useState(false);
-  const [hasUpdate, setHasUpdate] = useState(false);
+  const { account } = useGraniteAccount();
+  const isOwner = Boolean(account?.is_owner);
+  const [editingRepoPath, setEditingRepoPath] = useState(false);
 
   const [repoPath, setRepoPath] = useState<string>(
     () => localStorage.getItem(LAST_REPO_KEY) ?? "",
@@ -262,31 +261,6 @@ export function GitWorkflowPanel() {
     }
   };
 
-  const handleCheckUpdates = async () => {
-    setIsCheckingUpdate(true);
-    try {
-      const info = await invoke<{
-        currentVersion: string;
-        latestVersion: string;
-        hasUpdate: boolean;
-      }>("granite_studio_check_update");
-      setHasUpdate(info.hasUpdate);
-      if (info.hasUpdate) {
-        toast.success(
-          `Update v${info.latestVersion} available! Open Settings -> About to install.`,
-        );
-      } else {
-        toast.info(`Granite v${info.currentVersion} is up to date.`);
-      }
-    } catch (e) {
-      toast.error(
-        `Update check failed: ${e instanceof Error ? e.message : String(e)}`,
-      );
-    } finally {
-      setIsCheckingUpdate(false);
-    }
-  };
-
   const isMainBranch =
     status?.is_git_repo &&
     (status.branch === "main" || status.branch === "master");
@@ -295,35 +269,22 @@ export function GitWorkflowPanel() {
     <>
       <AppPageHeader
         icon={<FolderGit2 className="h-5 w-5" strokeWidth={1.5} />}
-        title="Team Git & LFS Workflow"
-        subtitle="4-person Godot collaboration — feature branches, one-click sync & Git LFS asset locks"
+        title="Team Git"
+        subtitle="Feature branches, one-click sync & Git LFS asset locks"
         actions={
           <div className="flex items-center gap-2">
-            <Button
-              type="button"
-              size="sm"
-              variant={hasUpdate ? "default" : "outline"}
-              disabled={isCheckingUpdate}
-              onClick={() => void handleCheckUpdates()}
-              className="h-8 gap-1.5"
-            >
-              {isCheckingUpdate ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-              ) : (
-                <Download className="h-3.5 w-3.5" />
-              )}
-              <span>{hasUpdate ? "Update Available" : "Check Updates"}</span>
-            </Button>
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              onClick={() => setCloneDialogOpen(true)}
-              className="h-8 gap-1.5"
-            >
-              <ArrowDownToLine className="h-3.5 w-3.5" />
-              <span>Clone Repo</span>
-            </Button>
+            {isOwner && (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={() => setCloneDialogOpen(true)}
+                className="h-8 gap-1.5"
+              >
+                <ArrowDownToLine className="h-3.5 w-3.5" />
+                <span>Clone Repo</span>
+              </Button>
+            )}
             <Button
               type="button"
               size="sm"
@@ -347,75 +308,88 @@ export function GitWorkflowPanel() {
           onClonedRepo={(dir) => setRepoPath(dir)}
         />
 
-        {/* Repo Selector Card */}
-        <div className="rounded-xl border border-border bg-surface p-4 space-y-3">
+        {/* Repo Selector / Compact Status Bar */}
+        <div className="rounded-xl border border-border bg-surface px-4 py-3 space-y-2.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <h2 className="text-sm font-semibold text-fg-1">
-                Game Repository Folder
-              </h2>
-              <p className="text-xs text-fg-3">
-                Select your local Godot 4 project folder to manage branches, sync, and Git LFS locks.
-              </p>
+            <div className="flex items-center gap-2 min-w-0 text-xs">
+              <FolderOpen className="h-4 w-4 text-primary shrink-0" />
+              <span className="font-mono text-fg-1 truncate">
+                {repoPath.trim() || "No game repository folder selected"}
+              </span>
             </div>
-            {status?.is_git_repo && (
-              <div className="flex flex-wrap items-center gap-1.5">
-                <Badge variant="outline" className="gap-1 font-mono text-xs">
-                  <GitBranch className="h-3 w-3" />
-                  {status.branch}
-                </Badge>
-                {status.ahead > 0 && (
-                  <Badge className="bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border border-emerald-500/30 text-xs">
-                    ↑ {status.ahead} ahead
+            <div className="flex flex-wrap items-center gap-1.5">
+              {status?.is_git_repo && (
+                <>
+                  <Badge variant="outline" className="gap-1 font-mono text-xs">
+                    <GitBranch className="h-3 w-3" />
+                    {status.branch}
                   </Badge>
-                )}
-                {status.behind > 0 && (
-                  <Badge className="bg-amber-500/15 text-amber-600 dark:text-amber-400 border border-amber-500/30 text-xs">
-                    ↓ {status.behind} behind
-                  </Badge>
-                )}
-                <Badge
-                  variant="outline"
-                  className={cn(
-                    "gap-1 text-xs",
-                    status.lfs_installed && status.lfs_configured
-                      ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400"
-                      : "border-amber-500/30 bg-amber-500/10 text-amber-600 dark:text-amber-400",
+                  {status.ahead > 0 && (
+                    <Badge className="bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border border-emerald-500/30 text-xs">
+                      ↑ {status.ahead} ahead
+                    </Badge>
                   )}
+                  {status.behind > 0 && (
+                    <Badge className="bg-amber-500/15 text-amber-600 dark:text-amber-400 border border-amber-500/30 text-xs">
+                      ↓ {status.behind} behind
+                    </Badge>
+                  )}
+                  <Badge
+                    variant="outline"
+                    className={cn(
+                      "gap-1 text-xs",
+                      status.lfs_installed && status.lfs_configured
+                        ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400"
+                        : "border-amber-500/30 bg-amber-500/10 text-amber-600 dark:text-amber-400",
+                    )}
+                  >
+                    <ShieldCheck className="h-3 w-3" />
+                    {status.lfs_installed
+                      ? status.lfs_configured
+                        ? "Git LFS Ready"
+                        : "LFS Not Configured"
+                      : "Git LFS Missing"}
+                  </Badge>
+                </>
+              )}
+              {(isOwner || !repoPath.trim()) && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => setEditingRepoPath((v) => !v)}
+                  className="h-7 px-2 text-xs text-fg-2"
                 >
-                  <ShieldCheck className="h-3 w-3" />
-                  {status.lfs_installed
-                    ? status.lfs_configured
-                      ? "Git LFS Ready"
-                      : "LFS Not Configured"
-                    : "Git LFS Missing"}
-                </Badge>
-              </div>
-            )}
+                  {editingRepoPath ? "Done" : "Change"}
+                </Button>
+              )}
+            </div>
           </div>
 
-          <div className="flex gap-2">
-            <Input
-              placeholder="C:\Games\our-godot-game or ~/Games/our-godot-game"
-              value={repoPath}
-              onChange={(e) => setRepoPath(e.target.value)}
-            />
-            <Button
-              type="button"
-              variant="outline"
-              onClick={() =>
-                void pickFolder(setRepoPath, "Select Godot Game Repository")
-              }
-              className="gap-1.5 shrink-0"
-            >
-              <FolderOpen className="h-4 w-4" />
-              Browse
-            </Button>
-          </div>
+          {(!repoPath.trim() || editingRepoPath) && (
+            <div className="flex gap-2">
+              <Input
+                placeholder="C:\Games\our-godot-game or ~/Games/our-godot-game"
+                value={repoPath}
+                onChange={(e) => setRepoPath(e.target.value)}
+              />
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() =>
+                  void pickFolder(setRepoPath, "Select Godot Game Repository")
+                }
+                className="gap-1.5 shrink-0"
+              >
+                <FolderOpen className="h-4 w-4" />
+                Browse
+              </Button>
+            </div>
+          )}
         </div>
 
-        {/* Not a git repo yet -> 1-Click Init Godot + LFS */}
-        {repoPath.trim() && status && !status.is_git_repo && (
+        {/* Not a git repo yet -> 1-Click Init Godot + LFS (Owner only) */}
+        {isOwner && repoPath.trim() && status && !status.is_git_repo && (
           <div className="rounded-xl border border-dashed border-border p-8 text-center space-y-3">
             <Sparkles className="mx-auto h-8 w-8 text-primary" />
             <div className="space-y-1">
@@ -472,7 +446,7 @@ export function GitWorkflowPanel() {
                   <h3 className="text-sm font-semibold text-fg-1">
                     1. Sync & Branches
                   </h3>
-                  {!status.lfs_configured && (
+                  {isOwner && !status.lfs_configured && (
                     <Button
                       type="button"
                       size="sm"

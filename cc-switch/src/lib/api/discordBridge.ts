@@ -53,6 +53,7 @@ export interface DiscordMessage {
 
 export interface GraniteMcpInfo {
   python_command: string;
+  node_command: string;
   script_path: string;
   args: string[];
   godot_mcp_script: string | null;

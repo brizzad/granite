@@ -6,32 +6,24 @@ import {
   ArrowLeft,
   ChevronsLeft,
   ChevronsRight,
-  Compass,
   Database,
   Folder,
   FolderGit2,
   Gamepad2,
   Globe,
   Info,
-  Layers,
-  LayoutGrid,
-  Leaf,
   Link2,
   Route,
-  Server,
   Settings,
+  Shield,
   SlidersHorizontal,
   Sparkles,
 } from "lucide-react";
 import type { AppId } from "@/lib/api";
 import type { VisibleApps } from "@/types";
-import { orderAppIds } from "@/config/appConfig";
 import type { GlobalPage, SettingsSection, View } from "@/lib/navigation";
-import { isAppPage } from "@/lib/navigation";
 import { useUpdate } from "@/contexts/UpdateContext";
 import { useSidebarCollapsed } from "@/hooks/useSidebarCollapsed";
-import { useSettingsQuery } from "@/lib/query";
-import { useSidebarStatus, type AppNavStatus } from "@/hooks/useSidebarStatus";
 import { HoverTip } from "@/components/ui/hover-tip";
 import { DRAG_REGION_ATTR, DRAG_REGION_STYLE, isMac } from "@/lib/platform";
 import { cn } from "@/lib/utils";
@@ -40,7 +32,6 @@ import {
   SidebarAccountChip,
   useGraniteAccount,
 } from "@/components/granite/GraniteAccountBadge";
-import { APP_DISPLAY_NAME, AppGlyph } from "./AppGlyph";
 
 const NO_DRAG = { WebkitAppRegion: "no-drag" } as React.CSSProperties;
 
@@ -204,30 +195,19 @@ function SidebarTopBar({
 
 function MainDirectory({
   collapsed,
-  activeApp,
   view,
-  visibleApps,
-  onSelectApp,
   onSelectPage,
-  appsUpdateAvailable = false,
 }: DirectoryProps) {
   const { t } = useTranslation();
-  const { data: settings } = useSettingsQuery();
   const { hasUpdate } = useUpdate();
-  const { appStatus } = useSidebarStatus();
   const { account } = useGraniteAccount();
   const isOwner = Boolean(account?.is_owner);
-  // 顺序跟应用页拖出来的一致 — only shown to Owner (@brizzad); teammates use Launch AI directly
-  const apps = isOwner
-    ? orderAppIds(settings?.appOrder).filter((app) => visibleApps[app])
-    : [];
-  const onAppPage = isAppPage(view);
 
-  const allGlobals: {
+  // Keep the main sidebar clean and focused — secondary & owner-only tools live in Settings.
+  const globals: {
     page: GlobalPage;
     label: string;
     icon: IconComponent;
-    ownerOnly?: boolean;
     trailing?: string | string[];
     trailingLabel?: string;
     alert?: string;
@@ -241,72 +221,22 @@ function MainDirectory({
       page: "discordHub",
       label: isOwner
         ? t("nav.discordHub", { defaultValue: "Discord & AI Link" })
-        : "AI Link & Live Chat",
+        : "AI Link & Chat",
       icon: Link2,
-    },
-    {
-      page: "orchestrator",
-      label: t("nav.orchestrator", { defaultValue: "Tasks" }),
-      icon: Leaf,
-      ownerOnly: true,
     },
     {
       page: "gitWorkflow",
       label: t("nav.gitWorkflow", { defaultValue: "Team Git" }),
       icon: FolderGit2,
     },
-    {
-      page: "mcpBrowser",
-      label: t("nav.mcpBrowser", { defaultValue: "MCP Browser" }),
-      icon: Compass,
-      ownerOnly: true,
-    },
-    { page: "mcp", label: "MCP", icon: Server, ownerOnly: true },
   ];
-  const globals = allGlobals.filter((item) => isOwner || !item.ownerOnly);
 
   const isGlobalSelected = (page: GlobalPage) =>
     view === page || (page === "skills" && view === "skillsDiscovery");
 
   return (
     <>
-      {apps.length > 0 && (
-        <>
-          <div
-            className={cn(
-              "flex min-h-0 flex-1 flex-col overflow-y-auto overflow-x-hidden pb-2 pt-0.5",
-              // 图标轨只有 72 宽，放不下滚动条
-              collapsed && "no-scrollbar",
-            )}
-          >
-            <div
-              role="group"
-              aria-label={t("nav.appsGroup")}
-              className="flex shrink-0 flex-col"
-            >
-              {apps.map((app) => (
-                <AppNavItem
-                  key={app}
-                  app={app}
-                  collapsed={collapsed}
-                  selected={onAppPage && activeApp === app}
-                  status={appStatus(app)}
-                  onSelect={() => onSelectApp(app)}
-                />
-              ))}
-            </div>
-          </div>
-
-          <div
-            className={cn(
-              "h-px shrink-0 bg-border",
-              collapsed ? "mx-auto my-1.5 w-rail-item" : "mx-4 mb-1.5 mt-0.5",
-            )}
-          />
-        </>
-      )}
-
-      <div className={cn("flex shrink-0 flex-col", apps.length === 0 && "flex-1 pt-1")}>
+      <div className="flex flex-1 shrink-0 flex-col pt-1">
         {globals.map((item) => (
           <NavItem
             key={item.page}
@@ -332,33 +262,18 @@ function MainDirectory({
 
       <SidebarAccountChip
         collapsed={collapsed}
-        onClick={() => onSelectPage("permissions")}
+        onClick={() => onSelectPage(isOwner ? "permissions" : "settings")}
       />
 
       <div
         className={cn(
           "flex shrink-0 pb-2",
-          // 收起时竖排，和上面全局项一样无间隙
           collapsed ? "flex-col" : "gap-1 px-2",
         )}
       >
-        {isOwner && (
-          <NavItem
-            collapsed={collapsed}
-            compact={!collapsed}
-            selected={view === "apps"}
-            icon={LayoutGrid}
-            label={t("nav.apps")}
-            title={
-              appsUpdateAvailable ? t("nav.appsHasUpdate") : t("nav.appsTitle")
-            }
-            dot={appsUpdateAvailable}
-            onClick={() => onSelectPage("apps")}
-          />
-        )}
         <NavItem
           collapsed={collapsed}
-          compact={!collapsed && isOwner}
+          compact={false}
           selected={false}
           icon={Settings}
           label={t("nav.settings")}
@@ -369,130 +284,6 @@ function MainDirectory({
         />
       </div>
     </>
-  );
-}
-
-function modeTag(
-  status: AppNavStatus,
-  t: (key: string) => string,
-): { label: string; className: string } | null {
-  if (status.mode === "route") {
-    return {
-      label: t("nav.mode.route"),
-      className: "bg-route-soft text-route-text",
-    };
-  }
-  if (status.mode === "stack") {
-    return {
-      label: t("nav.mode.stack"),
-      className: "bg-stack-soft text-stack-text",
-    };
-  }
-  return null;
-}
-
-function AppNavItem({
-  app,
-  collapsed,
-  selected,
-  status,
-  onSelect,
-}: {
-  app: AppId;
-  collapsed: boolean;
-  selected: boolean;
-  status: AppNavStatus;
-  onSelect: () => void;
-}) {
-  const { t } = useTranslation();
-  const name = APP_DISPLAY_NAME[app];
-  const tag = modeTag(status, t);
-  const modeName =
-    status.mode === "route"
-      ? t("nav.mode.route")
-      : status.mode === "stack"
-        ? t("nav.mode.stack")
-        : null;
-  const tip = status.alert
-    ? `${name} · ${t("nav.needsAttention")}`
-    : modeName
-      ? `${name} · ${modeName}`
-      : name;
-  const badgeBg = selected ? "bg-selected" : "bg-sidebar";
-
-  if (collapsed) {
-    const marker = status.alert
-      ? { className: "bg-danger text-action-fg", icon: AlertGlyph }
-      : status.mode === "stack"
-        ? { className: "bg-stack-solid text-stack-on", icon: Layers }
-        : status.mode === "route"
-          ? { className: "bg-route-solid text-route-on", icon: Route }
-          : null;
-    return (
-      <HoverTip content={tip} side="right" disableHoverableContent>
-        <button
-          type="button"
-          onClick={onSelect}
-          aria-label={tip}
-          aria-current={selected ? "page" : undefined}
-          className={cn(
-            "mx-auto flex h-8 w-rail-item shrink-0 items-center justify-center rounded-control transition-colors hover:bg-subtle",
-            selected && "bg-selected hover:bg-selected",
-          )}
-        >
-          <span className="relative flex">
-            <AppGlyph app={app} size={20} badgeClassName={badgeBg} />
-            {marker && (
-              <span
-                aria-hidden="true"
-                className={cn(
-                  "absolute -end-[7px] -top-1.5 flex h-3.5 w-3.5 items-center justify-center rounded-full border-2",
-                  selected ? "border-selected" : "border-sidebar",
-                  marker.className,
-                )}
-              >
-                <marker.icon className="h-2 w-2" strokeWidth={3} />
-              </span>
-            )}
-          </span>
-        </button>
-      </HoverTip>
-    );
-  }
-
-  return (
-    <button
-      type="button"
-      onClick={onSelect}
-      aria-current={selected ? "page" : undefined}
-      className={cn(
-        "mx-2 flex h-nav-row w-[184px] shrink-0 items-center gap-2 rounded-control px-2 text-start transition-colors hover:bg-subtle",
-        selected && "bg-selected font-medium hover:bg-selected",
-      )}
-    >
-      <AppGlyph app={app} size={16} badgeClassName={badgeBg} />
-      <span className="min-w-0 flex-1 truncate">{name}</span>
-      {status.alert ? (
-        <span
-          role="img"
-          aria-label={t("nav.needsAttention")}
-          className="h-1.5 w-1.5 shrink-0 rounded-full bg-danger"
-        />
-      ) : (
-        // 选中的应用不再显示模式标签：页头下面的模式行已经写明
-        tag &&
-        !selected && (
-          <span
-            className={cn(
-              "h-[18px] whitespace-nowrap rounded-full px-1.5 text-badge leading-[18px]",
-              tag.className,
-            )}
-          >
-            {tag.label}
-          </span>
-        )
-      )}
-    </button>
   );
 }
 
@@ -679,6 +470,7 @@ function NavItem({
 // ─── 设置目录 ──────────────────────────────────────────────────────────────
 
 const SETTINGS_ITEMS: { section: SettingsSection; icon: IconComponent }[] = [
+  { section: "ownerTools", icon: Shield },
   { section: "aiSetup", icon: Sparkles },
   { section: "general", icon: SlidersHorizontal },
   { section: "appConfig", icon: Folder },
@@ -745,7 +537,13 @@ function SettingsDirectory({
             collapsed={collapsed}
             selected={settingsSection === section}
             icon={icon}
-            label={t(`settings.sections.${section}`)}
+            label={
+              section === "ownerTools"
+                ? t("settings.sections.ownerTools", {
+                    defaultValue: "Owner Tools",
+                  })
+                : t(`settings.sections.${section}`)
+            }
             dot={section === "about" && hasUpdate}
             dotTone="success"
             endDot
