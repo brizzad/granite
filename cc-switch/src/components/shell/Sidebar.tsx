@@ -36,7 +36,10 @@ import { HoverTip } from "@/components/ui/hover-tip";
 import { DRAG_REGION_ATTR, DRAG_REGION_STYLE, isMac } from "@/lib/platform";
 import { cn } from "@/lib/utils";
 import ccswitchLogo from "@/assets/icons/logo.svg";
-import { SidebarAccountChip } from "@/components/granite/GraniteAccountBadge";
+import {
+  SidebarAccountChip,
+  useGraniteAccount,
+} from "@/components/granite/GraniteAccountBadge";
 import { APP_DISPLAY_NAME, AppGlyph } from "./AppGlyph";
 
 const NO_DRAG = { WebkitAppRegion: "no-drag" } as React.CSSProperties;
@@ -212,16 +215,19 @@ function MainDirectory({
   const { data: settings } = useSettingsQuery();
   const { hasUpdate } = useUpdate();
   const { appStatus } = useSidebarStatus();
-  // 顺序跟应用页拖出来的一致
-  const apps = orderAppIds(settings?.appOrder).filter(
-    (app) => visibleApps[app],
-  );
+  const { account } = useGraniteAccount();
+  const isOwner = Boolean(account?.is_owner);
+  // 顺序跟应用页拖出来的一致 — only shown to Owner (@brizzad); teammates use Launch AI directly
+  const apps = isOwner
+    ? orderAppIds(settings?.appOrder).filter((app) => visibleApps[app])
+    : [];
   const onAppPage = isAppPage(view);
 
-  const globals: {
+  const allGlobals: {
     page: GlobalPage;
     label: string;
     icon: IconComponent;
+    ownerOnly?: boolean;
     trailing?: string | string[];
     trailingLabel?: string;
     alert?: string;
@@ -233,13 +239,16 @@ function MainDirectory({
     },
     {
       page: "discordHub",
-      label: t("nav.discordHub", { defaultValue: "Discord & AI Link" }),
+      label: isOwner
+        ? t("nav.discordHub", { defaultValue: "Discord & AI Link" })
+        : "AI Link & Live Chat",
       icon: Link2,
     },
     {
       page: "orchestrator",
       label: t("nav.orchestrator", { defaultValue: "Tasks" }),
       icon: Leaf,
+      ownerOnly: true,
     },
     {
       page: "gitWorkflow",
@@ -250,48 +259,54 @@ function MainDirectory({
       page: "mcpBrowser",
       label: t("nav.mcpBrowser", { defaultValue: "MCP Browser" }),
       icon: Compass,
+      ownerOnly: true,
     },
-    { page: "mcp", label: "MCP", icon: Server },
+    { page: "mcp", label: "MCP", icon: Server, ownerOnly: true },
   ];
+  const globals = allGlobals.filter((item) => isOwner || !item.ownerOnly);
 
   const isGlobalSelected = (page: GlobalPage) =>
     view === page || (page === "skills" && view === "skillsDiscovery");
 
   return (
     <>
-      <div
-        className={cn(
-          "flex min-h-0 flex-1 flex-col overflow-y-auto overflow-x-hidden pb-2 pt-0.5",
-          // 图标轨只有 72 宽，放不下滚动条
-          collapsed && "no-scrollbar",
-        )}
-      >
-        <div
-          role="group"
-          aria-label={t("nav.appsGroup")}
-          className="flex shrink-0 flex-col"
-        >
-          {apps.map((app) => (
-            <AppNavItem
-              key={app}
-              app={app}
-              collapsed={collapsed}
-              selected={onAppPage && activeApp === app}
-              status={appStatus(app)}
-              onSelect={() => onSelectApp(app)}
-            />
-          ))}
-        </div>
-      </div>
+      {apps.length > 0 && (
+        <>
+          <div
+            className={cn(
+              "flex min-h-0 flex-1 flex-col overflow-y-auto overflow-x-hidden pb-2 pt-0.5",
+              // 图标轨只有 72 宽，放不下滚动条
+              collapsed && "no-scrollbar",
+            )}
+          >
+            <div
+              role="group"
+              aria-label={t("nav.appsGroup")}
+              className="flex shrink-0 flex-col"
+            >
+              {apps.map((app) => (
+                <AppNavItem
+                  key={app}
+                  app={app}
+                  collapsed={collapsed}
+                  selected={onAppPage && activeApp === app}
+                  status={appStatus(app)}
+                  onSelect={() => onSelectApp(app)}
+                />
+              ))}
+            </div>
+          </div>
 
-      <div
-        className={cn(
-          "h-px shrink-0 bg-border",
-          collapsed ? "mx-auto my-1.5 w-rail-item" : "mx-4 mb-1.5 mt-0.5",
-        )}
-      />
+          <div
+            className={cn(
+              "h-px shrink-0 bg-border",
+              collapsed ? "mx-auto my-1.5 w-rail-item" : "mx-4 mb-1.5 mt-0.5",
+            )}
+          />
+        </>
+      )}
 
-      <div className="flex shrink-0 flex-col">
+      <div className={cn("flex shrink-0 flex-col", apps.length === 0 && "flex-1 pt-1")}>
         {globals.map((item) => (
           <NavItem
             key={item.page}
@@ -327,21 +342,23 @@ function MainDirectory({
           collapsed ? "flex-col" : "gap-1 px-2",
         )}
       >
+        {isOwner && (
+          <NavItem
+            collapsed={collapsed}
+            compact={!collapsed}
+            selected={view === "apps"}
+            icon={LayoutGrid}
+            label={t("nav.apps")}
+            title={
+              appsUpdateAvailable ? t("nav.appsHasUpdate") : t("nav.appsTitle")
+            }
+            dot={appsUpdateAvailable}
+            onClick={() => onSelectPage("apps")}
+          />
+        )}
         <NavItem
           collapsed={collapsed}
-          compact={!collapsed}
-          selected={view === "apps"}
-          icon={LayoutGrid}
-          label={t("nav.apps")}
-          title={
-            appsUpdateAvailable ? t("nav.appsHasUpdate") : t("nav.appsTitle")
-          }
-          dot={appsUpdateAvailable}
-          onClick={() => onSelectPage("apps")}
-        />
-        <NavItem
-          collapsed={collapsed}
-          compact={!collapsed}
+          compact={!collapsed && isOwner}
           selected={false}
           icon={Settings}
           label={t("nav.settings")}
@@ -679,6 +696,13 @@ function SettingsDirectory({
 }: DirectoryProps) {
   const { t } = useTranslation();
   const { hasUpdate } = useUpdate();
+  const { account } = useGraniteAccount();
+  const isOwner = Boolean(account?.is_owner);
+  const visibleSettingsItems = isOwner
+    ? SETTINGS_ITEMS
+    : SETTINGS_ITEMS.filter(
+        ({ section }) => section === "general" || section === "about",
+      );
   const { data: version } = useQuery({
     queryKey: ["app-version"],
     queryFn: () => getVersion(),
@@ -715,7 +739,7 @@ function SettingsDirectory({
         aria-label={t("nav.settings")}
         className={cn("flex min-h-0 flex-1 flex-col", collapsed && "mt-2")}
       >
-        {SETTINGS_ITEMS.map(({ section, icon }) => (
+        {visibleSettingsItems.map(({ section, icon }) => (
           <NavItem
             key={section}
             collapsed={collapsed}
@@ -736,7 +760,7 @@ function SettingsDirectory({
       </div>
       {!collapsed && version && (
         <div className="shrink-0 px-4 pb-4 text-caption text-fg-3">
-          CC Switch v{version}
+          Granite Studio v{version}
         </div>
       )}
     </>

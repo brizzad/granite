@@ -105,9 +105,14 @@ pub struct GitCmdOutput {
 async fn run_git(repo_path: Option<&str>, args: &[&str]) -> Result<GitCmdOutput, String> {
     let mut cmd = Command::new("git");
     if let Some(dir) = repo_path {
+        if !Path::new(dir).is_dir() {
+            return Err(format!("Folder does not exist: {dir}"));
+        }
         cmd.current_dir(dir);
     }
     cmd.args(args)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("LC_ALL", "C")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -125,6 +130,18 @@ async fn run_git(repo_path: Option<&str>, args: &[&str]) -> Result<GitCmdOutput,
         stdout: String::from_utf8_lossy(&out.stdout).to_string(),
         stderr: String::from_utf8_lossy(&out.stderr).to_string(),
     })
+}
+
+fn sanitize_remote_url(raw: &str) -> String {
+    if let Some(scheme_end) = raw.find("://") {
+        let rest = &raw[scheme_end + 3..];
+        if let Some(at_pos) = rest.find('@') {
+            if !rest[..at_pos].contains('/') {
+                return format!("{}{}", &raw[..scheme_end + 3], &rest[at_pos + 1..]);
+            }
+        }
+    }
+    raw.to_string()
 }
 
 fn parse_lfs_locks(stdout: &str) -> Vec<GitLfsLock> {
@@ -214,7 +231,7 @@ pub async fn granite_git_status(repo_path: String) -> Result<GraniteGitStatus, S
             }
         } else if line.starts_with("u ") {
             has_conflicts = true;
-            if let Some(path) = line.split_whitespace().last() {
+            if let Some(path) = line.splitn(11, ' ').nth(10) {
                 changes.push(GitFileChange {
                     status: "CONFLICT".to_string(),
                     path: path.to_string(),
@@ -225,7 +242,7 @@ pub async fn granite_git_status(repo_path: String) -> Result<GraniteGitStatus, S
                 status: "NEW".to_string(),
                 path: rest.trim().to_string(),
             });
-        } else if line.starts_with("1 ") || line.starts_with("2 ") {
+        } else if line.starts_with("1 ") {
             let parts: Vec<&str> = line.splitn(9, ' ').collect();
             if parts.len() >= 9 {
                 let xy = parts[1];
@@ -233,14 +250,21 @@ pub async fn granite_git_status(repo_path: String) -> Result<GraniteGitStatus, S
                     "DEL"
                 } else if xy.contains('A') {
                     "ADD"
-                } else if xy.contains('R') {
-                    "REN"
                 } else {
                     "MOD"
                 };
                 changes.push(GitFileChange {
                     status: label.to_string(),
                     path: parts[8].to_string(),
+                });
+            }
+        } else if line.starts_with("2 ") {
+            let parts: Vec<&str> = line.splitn(10, ' ').collect();
+            if parts.len() >= 10 {
+                let new_path = parts[9].split('\t').next().unwrap_or(parts[9]);
+                changes.push(GitFileChange {
+                    status: "REN".to_string(),
+                    path: new_path.to_string(),
                 });
             }
         }
@@ -250,7 +274,7 @@ pub async fn granite_git_status(repo_path: String) -> Result<GraniteGitStatus, S
         .await
         .ok()
         .filter(|r| r.ok)
-        .map(|r| r.stdout.trim().to_string())
+        .map(|r| sanitize_remote_url(r.stdout.trim()))
         .filter(|s| !s.is_empty());
 
     let gitattrs_path = p.join(".gitattributes");
@@ -259,12 +283,15 @@ pub async fn granite_git_status(repo_path: String) -> Result<GraniteGitStatus, S
         .unwrap_or(false);
 
     let lfs_locks = if lfs_installed && remote_url.is_some() {
-        run_git(Some(&repo_path), &["lfs", "locks"])
-            .await
-            .ok()
-            .filter(|r| r.ok)
-            .map(|r| parse_lfs_locks(&r.stdout))
-            .unwrap_or_default()
+        match tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            run_git(Some(&repo_path), &["lfs", "locks"]),
+        )
+        .await
+        {
+            Ok(Ok(r)) if r.ok => parse_lfs_locks(&r.stdout),
+            _ => Vec::new(),
+        }
     } else {
         Vec::new()
     };
@@ -405,13 +432,13 @@ pub async fn granite_git_checkout(
     create: bool,
 ) -> Result<String, String> {
     let b = branch.trim();
-    if b.is_empty() {
-        return Err("Branch name is required.".to_string());
+    if b.is_empty() || b.starts_with('-') {
+        return Err("Invalid branch name.".to_string());
     }
     let res = if create {
         run_git(Some(&repo_path), &["checkout", "-b", b]).await?
     } else {
-        run_git(Some(&repo_path), &["checkout", b]).await?
+        run_git(Some(&repo_path), &["checkout", b, "--"]).await?
     };
     if !res.ok {
         return Err(format!("Checkout failed: {}", res.stderr.trim()));
@@ -435,14 +462,20 @@ pub async fn granite_git_commit_push(
         return Err(format!("git add failed: {}", add.stderr.trim()));
     }
 
-    let commit = run_git(Some(&repo_path), &["commit", "-m", msg]).await?;
-    if !commit.ok && !commit.stdout.contains("nothing to commit") {
-        return Err(format!("Commit failed: {}", commit.stderr.trim()));
+    let has_staged = run_git(Some(&repo_path), &["diff", "--cached", "--quiet"]).await?;
+    if !has_staged.ok {
+        let commit = run_git(Some(&repo_path), &["commit", "-m", msg]).await?;
+        if !commit.ok {
+            return Err(format!("Commit failed: {}", commit.stderr.trim()));
+        }
     }
 
     if push {
         let branch_out = run_git(Some(&repo_path), &["rev-parse", "--abbrev-ref", "HEAD"]).await?;
         let branch = branch_out.stdout.trim().to_string();
+        if !branch_out.ok || branch.is_empty() || branch == "HEAD" {
+            return Err("Cannot push from detached HEAD. Switch to a branch first.".to_string());
+        }
         let pushed = run_git(Some(&repo_path), &["push", "-u", "origin", &branch]).await?;
         if !pushed.ok {
             return Err(format!("Push failed: {}", pushed.stderr.trim()));
@@ -460,13 +493,13 @@ pub async fn granite_git_lfs_lock(
     unlock: bool,
 ) -> Result<String, String> {
     let f = file_path.trim();
-    if f.is_empty() {
-        return Err("File path is required.".to_string());
+    if f.is_empty() || f.starts_with('-') {
+        return Err("Valid file path is required.".to_string());
     }
     let res = if unlock {
-        run_git(Some(&repo_path), &["lfs", "unlock", f]).await?
+        run_git(Some(&repo_path), &["lfs", "unlock", "--", f]).await?
     } else {
-        run_git(Some(&repo_path), &["lfs", "lock", f]).await?
+        run_git(Some(&repo_path), &["lfs", "lock", "--", f]).await?
     };
     if !res.ok {
         return Err(format!(

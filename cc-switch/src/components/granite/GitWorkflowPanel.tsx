@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { toast } from "sonner";
 import {
@@ -23,7 +24,6 @@ import {
   gitWorkflowApi,
   type GraniteGitStatus,
 } from "@/lib/api/gitWorkflow";
-import { useUpdate } from "@/contexts/UpdateContext";
 import { GitHubAdminSection } from "@/components/granite/GitHubAdminSection";
 import { AppPageHeader } from "@/components/shell/AppPageHeader";
 import { Badge } from "@/components/ui/badge";
@@ -44,7 +44,8 @@ const LAST_REPO_KEY = "granite:git:lastRepo";
 const TEAMMATE_NAME_KEY = "granite:git:teammateName";
 
 export function GitWorkflowPanel() {
-  const { checkUpdate, isChecking, hasUpdate, updateInfo } = useUpdate();
+  const [isCheckingUpdate, setIsCheckingUpdate] = useState(false);
+  const [hasUpdate, setHasUpdate] = useState(false);
 
   const [repoPath, setRepoPath] = useState<string>(
     () => localStorage.getItem(LAST_REPO_KEY) ?? "",
@@ -262,13 +263,27 @@ export function GitWorkflowPanel() {
   };
 
   const handleCheckUpdates = async () => {
-    const found = await checkUpdate();
-    if (found) {
-      toast.success(
-        `Update ${updateInfo?.availableVersion ?? ""} available! Open Settings → About to install.`,
+    setIsCheckingUpdate(true);
+    try {
+      const info = await invoke<{
+        currentVersion: string;
+        latestVersion: string;
+        hasUpdate: boolean;
+      }>("granite_studio_check_update");
+      setHasUpdate(info.hasUpdate);
+      if (info.hasUpdate) {
+        toast.success(
+          `Update v${info.latestVersion} available! Open Settings -> About to install.`,
+        );
+      } else {
+        toast.info(`Granite v${info.currentVersion} is up to date.`);
+      }
+    } catch (e) {
+      toast.error(
+        `Update check failed: ${e instanceof Error ? e.message : String(e)}`,
       );
-    } else {
-      toast.info("Granite is up to date.");
+    } finally {
+      setIsCheckingUpdate(false);
     }
   };
 
@@ -288,11 +303,11 @@ export function GitWorkflowPanel() {
               type="button"
               size="sm"
               variant={hasUpdate ? "default" : "outline"}
-              disabled={isChecking}
+              disabled={isCheckingUpdate}
               onClick={() => void handleCheckUpdates()}
               className="h-8 gap-1.5"
             >
-              {isChecking ? (
+              {isCheckingUpdate ? (
                 <Loader2 className="h-3.5 w-3.5 animate-spin" />
               ) : (
                 <Download className="h-3.5 w-3.5" />
@@ -743,7 +758,21 @@ export function GitWorkflowPanel() {
                   type="button"
                   variant="outline"
                   onClick={() =>
-                    void pickFolder(setCloneDir, "Select Clone Destination")
+                    void pickFolder((selected) => {
+                      const clean = selected.replace(/[\\/]+$/, "");
+                      const repoName = cloneUrl
+                        .trim()
+                        .replace(/\.git$/i, "")
+                        .replace(/\/+$/, "")
+                        .split(/[/:]/)
+                        .pop();
+                      if (repoName && !clean.toLowerCase().endsWith(repoName.toLowerCase())) {
+                        const sep = clean.includes("\\") ? "\\" : "/";
+                        setCloneDir(`${clean}${sep}${repoName}`);
+                      } else {
+                        setCloneDir(clean);
+                      }
+                    }, "Select Clone Destination")
                   }
                 >
                   Browse

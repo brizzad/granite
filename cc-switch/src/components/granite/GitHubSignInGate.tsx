@@ -66,6 +66,7 @@ export function GitHubSignInGate() {
         if (auth.signed_in) {
           if (auth.project_path) {
             syncProjectPathToStorage(auth.project_path, auth.game_repo);
+            window.dispatchEvent(new CustomEvent("granite:github-auth-changed"));
           }
           if (auth.accepted_invites.length > 0) {
             toast.success(
@@ -230,7 +231,6 @@ export function GitHubSignInGate() {
             type="button"
             className="text-xs text-muted-foreground hover:text-foreground underline-offset-4 hover:underline text-left"
             onClick={() => setOpen(false)}
-            disabled={signingIn}
           >
             Skip for now
           </button>

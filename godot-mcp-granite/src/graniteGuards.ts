@@ -1,6 +1,6 @@
 import { existsSync, readdirSync, readFileSync } from 'fs';
 import { homedir } from 'os';
-import { dirname, join, relative, resolve } from 'path';
+import { dirname, join, posix as posixPath, relative, resolve } from 'path';
 import { execFileSync } from 'child_process';
 import { fileURLToPath } from 'url';
 
@@ -15,6 +15,7 @@ export interface GraniteGuardResult {
 
 export interface GraniteOpenNote {
   id: string;
+  number?: number;
   target: string;
   target_kind?: string;
   context_items?: string[];
@@ -82,6 +83,7 @@ export function findGraniteGodotBinaries(): string[] {
           continue;
         }
         if (process.platform === 'win32' && !lower.endsWith('.exe')) continue;
+        if (process.platform !== 'win32' && lower.endsWith('.exe')) continue;
         if (lower.includes('granite') || lower.includes('editor') || lower.includes('mono_win64')) {
           candidates.push(join(dir, f));
         }
@@ -95,25 +97,29 @@ export function findGraniteGodotBinaries(): string[] {
 }
 
 function normalizeRelPath(projectPath: string, rawPath: string): string {
-  let clean = rawPath.trim().replace(/^res:\/\//, '').replace(/\\/g, '/');
+  let clean = rawPath.trim().replace(/^res:\/\//i, '').replace(/\\/g, '/');
   if (clean.startsWith('/') || /^[A-Za-z]:\//.test(clean)) {
     const rel = relative(projectPath, clean).replace(/\\/g, '/');
     if (!rel.startsWith('..')) clean = rel;
   }
-  return clean.replace(/^\/+/, '');
+  clean = posixPath.normalize(clean);
+  if (clean === '.') return '';
+  return clean.replace(/^(?:\.\/)+/, '').replace(/^\/+/, '');
 }
 
 function globMatches(pattern: string, targetPath: string): boolean {
-  const pat = pattern.trim().replace(/\\/g, '/').replace(/^\/+/, '');
-  const tgt = targetPath.trim().replace(/\\/g, '/').replace(/^\/+/, '');
+  const pat = posixPath.normalize(pattern.trim().replace(/\\/g, '/')).replace(/^(?:\.\/)+/, '').replace(/^\/+/, '');
+  const tgt = posixPath.normalize(targetPath.trim().replace(/\\/g, '/')).replace(/^(?:\.\/)+/, '').replace(/^\/+/, '');
   if (!pat) return false;
   // Escape regex specials except * and ?
   const escaped = pat.replace(/[.+^${}()|[\]\\]/g, '\\$&');
   const regexStr =
     '^' +
     escaped
+      .replace(/\*\*\//g, '___DOUBLE_STAR_SLASH___')
       .replace(/\*\*/g, '___DOUBLE_STAR___')
       .replace(/\*/g, '[^/]*')
+      .replace(/___DOUBLE_STAR_SLASH___/g, '(?:.*/)?')
       .replace(/___DOUBLE_STAR___/g, '.*')
       .replace(/\?/g, '.') +
     '$';
@@ -124,48 +130,73 @@ function globMatches(pattern: string, targetPath: string): boolean {
   }
 }
 
+function lookupCaseInsensitive<T>(obj: Record<string, T> | undefined | null, key: string): T | null {
+  if (!obj || !key) return null;
+  const lower = key.toLowerCase();
+  for (const [k, v] of Object.entries(obj)) {
+    if (k.trim().toLowerCase() === lower) {
+      return v;
+    }
+  }
+  return null;
+}
+
 /**
  * 2. Check `.granite/team-permissions.json` & `.granite/team-policy.json`
  * before mutating Godot scenes or project files.
  */
 export function checkGranitePermissionGuard(
   projectPath: string,
-  targetPaths: string[]
+  targetPaths: string[],
+  options?: { requireProtectedEdit?: boolean }
 ): GraniteGuardResult {
   const login = getCurrentGraniteLogin();
-  if (login === 'brizzad') {
-    return { allowed: true };
-  }
 
   const graniteDir = join(projectPath, '.granite');
   const policy = readJsonFile(join(graniteDir, 'team-policy.json'));
   const permsFile = readJsonFile(join(graniteDir, 'team-permissions.json'));
+  const ownerLogin = String(permsFile?.owner_login || 'brizzad').trim().toLowerCase() || 'brizzad';
+  if (login && login === ownerLogin) {
+    return { allowed: true };
+  }
 
-  const memberEntry = login && permsFile?.members ? permsFile.members[login] : null;
+  const memberEntry = lookupCaseInsensitive<any>(permsFile?.members, login);
   const effPerms = memberEntry?.permissions || permsFile?.default_member_permissions || {};
   const canEditProtected = Boolean(effPerms.can_edit_protected_files);
+
+  if (options?.requireProtectedEdit && !canEditProtected) {
+    return {
+      allowed: false,
+      reason: `Granite Protection: this project-wide operation touches protected scenes/resources and requires 'can_edit_protected_files' (managed by @${ownerLogin}).`,
+      suggestions: [
+        `Ask @${ownerLogin} in Discord or Granite Permissions to grant \`can_edit_protected_files\`, or edit only scenes inside your assigned folder.`,
+      ],
+    };
+  }
 
   const protectedGlobs: string[] = Array.isArray(policy?.admin_only_paths)
     ? policy.admin_only_paths
     : ['project.godot', 'scenes/main/Main.tscn', '.granite/**'];
 
+  const policyAllowed = lookupCaseInsensitive<string[]>(policy?.member_allowed_paths, login);
   const allowedGlobs: string[] =
     (Array.isArray(effPerms.allowed_paths) && effPerms.allowed_paths.length > 0
       ? effPerms.allowed_paths
-      : login && Array.isArray(policy?.member_allowed_paths?.[login])
-        ? policy.member_allowed_paths[login]
+      : Array.isArray(policyAllowed)
+        ? policyAllowed
         : []) || [];
 
   for (const raw of targetPaths) {
     if (!raw || !raw.trim()) continue;
     const rel = normalizeRelPath(projectPath, raw);
+    if (!rel) continue;
 
     if (!canEditProtected && protectedGlobs.some((g) => globMatches(g, rel))) {
       return {
         allowed: false,
-        reason: `Granite Protection: '${rel}' is a protected admin-only file (managed by @brizzad).`,
+        reason: `Granite Protection: '${rel}' is a protected admin-only file (managed by @${ownerLogin}).`,
         suggestions: [
-          'Ask @brizzad in Discord or Granite Permissions to grant `can_edit_protected_files`, or edit a scene in your assigned folder instead.',
+          `Ask @${ownerLogin} in Discord or Granite Permissions to grant \`can_edit_protected_files\`, or edit a scene in your assigned folder instead.`,
         ],
       };
     }
@@ -175,7 +206,7 @@ export function checkGranitePermissionGuard(
         allowed: false,
         reason: `Granite Scope Guard: '${rel}' is outside your allowed AI edit paths (${allowedGlobs.join(', ')}).`,
         suggestions: [
-          'Work inside your assigned folder(s) or ask @brizzad to update your allowed paths in Granite -> Account & Permissions.',
+          `Work inside your assigned folder(s) or ask @${ownerLogin} to update your allowed paths in Granite -> Account & Permissions.`,
         ],
       };
     }
@@ -190,9 +221,10 @@ export function checkGranitePermissionGuard(
  */
 export function checkGitLfsLockGuard(
   projectPath: string,
-  targetPaths: string[]
+  targetPaths: string[],
+  options?: { blockIfAnyForeignLock?: boolean }
 ): GraniteGuardResult {
-  if (!targetPaths.length || !existsSync(join(projectPath, '.git'))) {
+  if ((!targetPaths.length && !options?.blockIfAnyForeignLock) || !existsSync(join(projectPath, '.git'))) {
     return { allowed: true };
   }
   const login = getCurrentGraniteLogin();
@@ -208,16 +240,36 @@ export function checkGitLfsLockGuard(
       return { allowed: true };
     }
 
+    const isOwnedByCurrentUser = (ownerName: string): boolean => {
+      const ownerLower = ownerName.trim().toLowerCase().replace(/^@/, '');
+      return Boolean(login && ownerLower && ownerLower === login);
+    };
+
+    if (options?.blockIfAnyForeignLock) {
+      for (const lock of locks) {
+        const ownerName = String(lock.owner?.name || '').trim();
+        if (!isOwnedByCurrentUser(ownerName)) {
+          return {
+            allowed: false,
+            reason: `Git LFS Lock Guard: cannot run project-wide resave while '${lock.path}' is locked by ${ownerName || 'another teammate'}.`,
+            suggestions: [
+              `Coordinate with ${ownerName || 'your teammate'} in Discord #ai-chat to unlock '${lock.path}' first.`,
+            ],
+          };
+        }
+      }
+      return { allowed: true };
+    }
+
     for (const raw of targetPaths) {
       if (!raw || !raw.trim()) continue;
       const rel = normalizeRelPath(projectPath, raw).toLowerCase();
+      if (!rel) continue;
       for (const lock of locks) {
-        const lockedPath = String(lock.path || '').replace(/\\/g, '/').toLowerCase();
+        const lockedPath = normalizeRelPath(projectPath, String(lock.path || '')).toLowerCase();
         if (!lockedPath || lockedPath !== rel) continue;
         const ownerName = String(lock.owner?.name || '').trim();
-        const ownerLower = ownerName.toLowerCase();
-        // Allow if the lock is owned by the current user
-        if (login && ownerLower && (ownerLower === login || ownerLower.includes(login))) {
+        if (isOwnedByCurrentUser(ownerName)) {
           continue;
         }
         return {
@@ -254,7 +306,8 @@ export function getRelevantGraniteNotes(
 
   const normalizedTargets = targetPaths
     .filter((p) => Boolean(p && p.trim()))
-    .map((p) => normalizeRelPath(projectPath, p).toLowerCase());
+    .map((p) => normalizeRelPath(projectPath, p).toLowerCase())
+    .filter((p) => p.length > 0);
 
   return open.filter((n) => {
     const kind = String(n.target_kind || '').toLowerCase();
@@ -269,14 +322,17 @@ export function getRelevantGraniteNotes(
     ]
       .join(' ')
       .toLowerCase();
-    return normalizedTargets.some((t) => haystacks.includes(t) || haystacks.includes(t.split('/').pop() || ''));
+    return normalizedTargets.some((t) => {
+      const base = t.split('/').pop() || '';
+      return (t.length > 0 && haystacks.includes(t)) || (base.length > 0 && haystacks.includes(base));
+    });
   });
 }
 
 export function formatGraniteNotesBanner(notes: GraniteOpenNote[]): string {
   if (!notes.length) return '';
   const lines = notes.slice(0, 8).map(
-    (n) => `- [#${n.id}] (${n.target}) ${n.note} — @${n.author}`
+    (n) => `- [#${n.number ?? n.id}] (${n.target}) ${n.note} — @${n.author}`
   );
   return `\n\n[Granite Open Notes — mark resolved via granite_resolve_note when done]\n${lines.join('\n')}`;
 }

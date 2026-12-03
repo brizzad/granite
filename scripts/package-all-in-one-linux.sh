@@ -15,12 +15,24 @@ if [ ! -f "$GRANITE_BIN" ]; then
   exit 1
 fi
 
+if ! python3 -c "
+import sys
+data = open(sys.argv[1], 'rb').read()
+if b'assets/main-' not in data and b'tray-panel.html' not in data:
+    sys.exit(1)
+" "$GRANITE_BIN"; then
+  echo "ERROR: $GRANITE_BIN does not contain embedded frontend assets (built without --features custom-protocol)!" >&2
+  echo "Run: cd cc-switch && bun run build:renderer && cd src-tauri && cargo build --release --features custom-protocol" >&2
+  exit 1
+fi
+
 rm -rf "$OUT_DIR" "$TAR_PATH"
 mkdir -p \
   "$OUT_DIR/godot-granite" \
   "$OUT_DIR/godot-mcp-granite" \
   "$OUT_DIR/orchestrator-backend/lib" \
-  "$OUT_DIR/orchestrator-backend/mcp"
+  "$OUT_DIR/orchestrator-backend/mcp" \
+  "$OUT_DIR/scripts"
 
 # 1. Granite Desktop App
 cp "$GRANITE_BIN" "$OUT_DIR/Granite"
@@ -46,9 +58,13 @@ cp "$ROOT_DIR/orchestrator-backend/granite-orch.py" "$OUT_DIR/orchestrator-backe
 cp "$ROOT_DIR/orchestrator-backend/lib/"*.py "$OUT_DIR/orchestrator-backend/lib/"
 cp "$ROOT_DIR/orchestrator-backend/mcp/"*.py "$OUT_DIR/orchestrator-backend/mcp/"
 
-# 5. Bundled 1-command Linux updater
+# 5. Bundled 1-command Linux updater & Discord bot responder
 cp "$ROOT_DIR/scripts/update-granite.sh" "$OUT_DIR/update-granite.sh"
 chmod +x "$OUT_DIR/update-granite.sh"
+if [ -f "$ROOT_DIR/scripts/granite-discord-bot.py" ]; then
+  cp "$ROOT_DIR/scripts/granite-discord-bot.py" "$OUT_DIR/scripts/granite-discord-bot.py"
+  chmod +x "$OUT_DIR/scripts/granite-discord-bot.py"
+fi
 echo "v${VERSION}" > "$OUT_DIR/version.txt"
 
 cd "$ROOT_DIR/dist-linux"

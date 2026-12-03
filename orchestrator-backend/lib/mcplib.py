@@ -11,6 +11,7 @@ import base64
 import json
 import sys
 import threading
+import time
 import traceback
 from typing import Callable
 
@@ -84,8 +85,11 @@ class Server:
     # -- transport
     def send(self, msg: dict) -> None:
         with self.out_lock:
-            sys.stdout.write(json.dumps(msg) + "\n")
-            sys.stdout.flush()
+            try:
+                sys.stdout.write(json.dumps(msg) + "\n")
+                sys.stdout.flush()
+            except (BrokenPipeError, OSError):
+                pass
 
     def notify_tools_changed(self) -> None:
         self.send({"jsonrpc": "2.0", "method": "notifications/tools/list_changed"})
@@ -119,18 +123,26 @@ class Server:
             return {"content": [text(f"error: {e}\n{traceback.format_exc(limit=3)}")], "isError": True}
 
     def handle(self, msg: dict) -> dict | None:
+        if not isinstance(msg, dict):
+            return {"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "invalid request"}}
         method, mid = msg.get("method"), msg.get("id")
+        raw_params = msg.get("params")
+        if raw_params is not None and not isinstance(raw_params, dict):
+            if mid is None:
+                return None
+            return {"jsonrpc": "2.0", "id": mid, "error": {"code": -32602, "message": "params must be an object"}}
+        p = raw_params or {}
         if mid is None:
             if method == "notifications/cancelled":
-                req_id = (msg.get("params") or {}).get("requestId")
+                req_id = p.get("requestId")
                 with self.cancel_lock:
                     ev = self.inflight_cancels.get(req_id)
                 if ev is not None:
                     ev.set()
             return None
         if method == "initialize":
-            p = msg.get("params") or {}
-            self.client_caps = p.get("capabilities") or {}
+            caps = p.get("capabilities")
+            self.client_caps = caps if isinstance(caps, dict) else {}
             v = p.get("protocolVersion")
             return {"jsonrpc": "2.0", "id": mid, "result": {
                 "protocolVersion": v if v in PROTOCOL_VERSIONS else PROTOCOL_VERSIONS[0],
@@ -141,11 +153,13 @@ class Server:
         if method == "tools/list":
             return {"jsonrpc": "2.0", "id": mid, "result": {"tools": self.all_tools()}}
         if method == "tools/call":
-            p = msg.get("params") or {}
             name = p.get("name")
-            if name not in self.handlers and not self.dynamic_call:
+            if not isinstance(name, str) or (name not in self.handlers and not self.dynamic_call):
                 return {"jsonrpc": "2.0", "id": mid, "error": {"code": -32602, "message": f"unknown tool: {name}"}}
-            return {"jsonrpc": "2.0", "id": mid, "result": self.call(name, p.get("arguments") or {})}
+            raw_args = p.get("arguments")
+            if raw_args is not None and not isinstance(raw_args, dict):
+                return {"jsonrpc": "2.0", "id": mid, "error": {"code": -32602, "message": "arguments must be an object"}}
+            return {"jsonrpc": "2.0", "id": mid, "result": self.call(name, raw_args or {})}
         return {"jsonrpc": "2.0", "id": mid, "error": {"code": -32601, "message": f"method not found: {method}"}}
 
     def _respond(self, msg: dict, cancel_event: threading.Event | None = None) -> None:
@@ -162,20 +176,30 @@ class Server:
                     self.inflight_cancels.pop(mid, None)
 
     def run(self) -> int:
-        # Windows defaults stdio to the legacy ANSI codepage (e.g. cp1252), which crashes
-        # on emojis or non-ASCII characters in Discord/Granite MCP messages. Force UTF-8.
+        # Windows defaults stdio to the legacy ANSI codepage (e.g. cp1252) and CRLF,
+        # which crashes on emojis or confuses strict JSON-RPC parsers. Force UTF-8 & LF.
         for stream in (sys.stdin, sys.stdout, sys.stderr):
             if hasattr(stream, "reconfigure"):
                 try:
-                    stream.reconfigure(encoding="utf-8", errors="replace")
+                    if stream is sys.stdout:
+                        stream.reconfigure(encoding="utf-8", errors="replace", newline="\n")
+                    else:
+                        stream.reconfigure(encoding="utf-8", errors="replace")
                 except Exception:
                     pass
         workers: list[threading.Thread] = []
         try:
             self._loop(workers)
         finally:
-            for t in workers:          # deliver in-flight results before exiting on EOF
-                t.join(timeout=600)
+            with self.cancel_lock:
+                for ev in self.inflight_cancels.values():
+                    ev.set()
+            deadline = time.monotonic() + 5.0
+            for t in workers:
+                remaining = max(0.0, deadline - time.monotonic())
+                if remaining <= 0.0:
+                    break
+                t.join(timeout=remaining)
         return 0
 
     def _loop(self, workers: list) -> None:
@@ -188,7 +212,11 @@ class Server:
             except ValueError:
                 self.send({"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "parse error"}})
                 continue
-            for m in msg if isinstance(msg, list) else [msg]:
+            batch = msg if isinstance(msg, list) else [msg]
+            for m in batch:
+                if not isinstance(m, dict):
+                    self.send({"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "invalid request"}})
+                    continue
                 if m.get("method") == "tools/call":   # tool calls may be slow: don't block pings/other calls
                     ev = threading.Event()
                     if m.get("id") is not None:

@@ -16,6 +16,15 @@ if ! command -v gh >/dev/null 2>&1; then
   echo "ERROR: GitHub CLI (gh) is required to publish releases." >&2
   exit 1
 fi
+if ! gh auth status >/dev/null 2>&1; then
+  echo "ERROR: GitHub CLI is not authenticated. Run 'gh auth login' first." >&2
+  exit 1
+fi
+if [ "$TAG" != "v${VERSION}" ]; then
+  echo "ERROR: Tag '${TAG}' does not match tauri.conf.json version 'v${VERSION}'." >&2
+  echo "Update cc-switch/src-tauri/tauri.conf.json first so version & assets match." >&2
+  exit 1
+fi
 
 ASSETS=()
 

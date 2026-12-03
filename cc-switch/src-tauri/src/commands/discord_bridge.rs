@@ -150,12 +150,29 @@ fn save_discord_config_raw(cfg: &DiscordConfig) -> Result<PathBuf, String> {
     }
     let json = serde_json::to_string_pretty(cfg)
         .map_err(|e| format!("Failed to serialize Discord config: {e}"))?;
-    std::fs::write(&path, json).map_err(|e| format!("Failed to write Discord config: {e}"))?;
+    let tmp = path.with_extension(format!("json.{}.tmp", std::process::id()));
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+        use std::io::Write;
+        use std::os::unix::fs::OpenOptionsExt;
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(&tmp)
+            .map_err(|e| format!("Failed to write Discord config: {e}"))?;
+        f.write_all(json.as_bytes())
+            .map_err(|e| format!("Failed to write Discord config: {e}"))?;
+        let _ = f.sync_all();
     }
+    #[cfg(not(unix))]
+    {
+        std::fs::write(&tmp, &json)
+            .map_err(|e| format!("Failed to write Discord config: {e}"))?;
+    }
+    std::fs::rename(&tmp, &path)
+        .map_err(|e| format!("Failed to save Discord config: {e}"))?;
     Ok(path)
 }
 
@@ -164,10 +181,74 @@ fn mask_token(token: &str) -> String {
     if trimmed.is_empty() {
         return String::new();
     }
-    if trimmed.len() <= 10 {
+    let chars: Vec<char> = trimmed.chars().collect();
+    if chars.len() <= 10 {
         return "••••••••".to_string();
     }
-    format!("{}••••{}", &trimmed[..5], &trimmed[trimmed.len() - 4..])
+    let prefix: String = chars[..5].iter().collect();
+    let suffix: String = chars[chars.len() - 4..].iter().collect();
+    format!("{prefix}••••{suffix}")
+}
+
+fn validate_snowflake_opt(raw: &str, field: &str) -> Result<String, String> {
+    let s = raw.trim();
+    if s.is_empty() {
+        return Ok(String::new());
+    }
+    if s.len() < 15 || s.len() > 22 || !s.chars().all(|c| c.is_ascii_digit()) {
+        return Err(format!("{field} must be a numeric Discord ID."));
+    }
+    Ok(s.to_string())
+}
+
+fn truncate_discord_content(s: &str, max_chars: usize) -> String {
+    if s.chars().count() <= max_chars {
+        return s.to_string();
+    }
+    let mut out: String = s.chars().take(max_chars.saturating_sub(3)).collect();
+    out.push_str("...");
+    out
+}
+
+fn is_current_user_discord_owner() -> bool {
+    let Some(base) = dirs::config_dir().or_else(dirs::home_dir) else {
+        return true;
+    };
+    let gh_path = base.join("granite").join("github-auth.json");
+    let Ok(raw) = std::fs::read_to_string(&gh_path) else {
+        // Not signed into GitHub yet (e.g. owner setting up fresh machine)
+        return true;
+    };
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) else {
+        return true;
+    };
+    let login = val["login"].as_str().unwrap_or("").trim().to_lowercase();
+    if login.is_empty() || login == "brizzad" {
+        return true;
+    }
+    // Also check if owner_login in repo's team-permissions.json matches
+    if let Ok(cfg) = load_discord_config_raw() {
+        if !cfg.default_repo_path.trim().is_empty() {
+            let perm_file = Path::new(cfg.default_repo_path.trim())
+                .join(".granite")
+                .join("team-permissions.json");
+            if let Ok(praw) = std::fs::read_to_string(&perm_file) {
+                if let Ok(pval) = serde_json::from_str::<serde_json::Value>(&praw) {
+                    let owner = pval["owner_login"].as_str().unwrap_or("brizzad").trim().to_lowercase();
+                    if login == owner {
+                        return true;
+                    }
+                    if pval["members"][&login]["permissions"]["can_manage_permissions"]
+                        .as_bool()
+                        .unwrap_or(false)
+                    {
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+    false
 }
 
 fn to_public(cfg: &DiscordConfig, path: &Path) -> DiscordConfigPublic {
@@ -199,12 +280,19 @@ fn discord_client(bot_token: &str) -> Result<reqwest::Client, String> {
     headers.insert(AUTHORIZATION, auth_val);
     reqwest::Client::builder()
         .default_headers(headers)
+        .connect_timeout(std::time::Duration::from_secs(10))
+        .timeout(std::time::Duration::from_secs(25))
         .build()
         .map_err(|e| format!("Failed to create HTTP client: {e}"))
 }
 
 fn parse_tag_prefix(content: &str, prefix: &str) -> Option<(Option<String>, String)> {
     let rest = content.strip_prefix(prefix)?;
+    // Ensure `[AI` or `[CLAIM` is followed by `]` or a delimiter, not letters like `[AIRPLANE]`
+    let first = rest.chars().next()?;
+    if !matches!(first, ']' | '·' | '•' | '|' | '-' | ' ' | '\t') {
+        return None;
+    }
     let close = rest.find(']')?;
     let inside = rest[..close].trim();
     let body = rest[close + 1..].trim().to_string();
@@ -410,7 +498,19 @@ fn python_cmd_name() -> String {
                     .map(|e| e.path().join("python.exe"))
                     .filter(|p| p.is_file())
                     .collect();
-                candidates.sort();
+                candidates.sort_by_key(|p| {
+                    let dir_name = p
+                        .parent()
+                        .and_then(|d| d.file_name())
+                        .and_then(|n| n.to_str())
+                        .unwrap_or("");
+                    let digits = dir_name
+                        .trim_start_matches("Python")
+                        .trim_start_matches("python");
+                    let maj = digits.chars().next().and_then(|c| c.to_digit(10)).unwrap_or(0);
+                    let min = digits.get(1..).and_then(|s| s.parse::<u32>().ok()).unwrap_or(0);
+                    (maj, min)
+                });
                 if let Some(best) = candidates.pop() {
                     return best.to_string_lossy().to_string();
                 }
@@ -444,25 +544,30 @@ pub async fn granite_discord_save_config(
     sync_to_repo: Option<bool>,
 ) -> Result<DiscordConfigPublic, String> {
     let mut cfg = load_discord_config_raw().unwrap_or_default();
-    if let Some(tok) = bot_token {
-        let trimmed = tok.trim();
-        if !trimmed.is_empty() {
-            cfg.bot_token = trimmed.to_string();
+    let owner = is_current_user_discord_owner();
+    if owner {
+        if let Some(tok) = bot_token {
+            let trimmed = tok.trim();
+            if !trimmed.is_empty() {
+                if !trimmed.is_ascii() || trimmed.contains(char::is_whitespace) {
+                    return Err("Discord Bot Token must be ASCII with no spaces.".to_string());
+                }
+                cfg.bot_token = trimmed.to_string();
+            }
         }
+        cfg.guild_id = validate_snowflake_opt(&guild_id, "Server ID")?;
+        cfg.ai_channel_id = validate_snowflake_opt(&ai_channel_id, "AI Channel ID")?;
+        cfg.team_channel_id = validate_snowflake_opt(&team_channel_id, "Team Channel ID")?;
+        cfg.owner_discord_id = validate_snowflake_opt(&owner_discord_id, "Owner Discord ID")?;
+        cfg.owner_username = owner_username.trim().to_string();
     }
-    cfg.guild_id = guild_id.trim().to_string();
-    cfg.ai_channel_id = ai_channel_id.trim().to_string();
-    cfg.team_channel_id = team_channel_id.trim().to_string();
-    cfg.owner_discord_id = owner_discord_id.trim().to_string();
-    cfg.owner_username = owner_username.trim().to_string();
     cfg.member_name = member_name.trim().to_string();
     cfg.default_repo_path = default_repo_path.trim().to_string();
 
     let path = save_discord_config_raw(&cfg)?;
 
-    // Optionally pin owner_discord_id + channel IDs (NEVER bot_token) into `.granite/discord-team.json`
-    // so teammates pulling the repo automatically share the verified Owner ID & channels.
-    if sync_to_repo.unwrap_or(false) && !cfg.default_repo_path.is_empty() {
+    // Only Owner may pin owner_discord_id + channel IDs (NEVER bot_token) into `.granite/discord-team.json`
+    if owner && sync_to_repo.unwrap_or(false) && !cfg.default_repo_path.is_empty() {
         let granite_dir = Path::new(&cfg.default_repo_path).join(".granite");
         if std::fs::create_dir_all(&granite_dir).is_ok() {
             let team_file = granite_dir.join("discord-team.json");
@@ -670,16 +775,22 @@ pub async fn granite_discord_post_message(
     // Note: messages sent via the bot token are ALWAYS posted as non-owner bot messages.
     // Authoritative Owner Directives MUST be typed directly by the Owner in Discord #ai-chat
     // so Discord cryptographically verifies `author.id == owner_discord_id && !author.bot`.
-    let content = if channel_kind == "ai" {
-        format!("[AI · {sender}] {trimmed}")
-    } else {
-        format!("**{sender}**: {trimmed}")
-    };
+    let content = truncate_discord_content(
+        &if channel_kind == "ai" {
+            format!("[AI · {sender}] {trimmed}")
+        } else {
+            format!("**{sender}**: {trimmed}")
+        },
+        1990,
+    );
 
     let client = discord_client(&cfg.bot_token)?;
     let resp = client
         .post(format!("{DISCORD_API}/channels/{channel_id}/messages"))
-        .json(&serde_json::json!({ "content": content }))
+        .json(&serde_json::json!({
+            "content": content,
+            "allowed_mentions": { "parse": ["users"] }
+        }))
         .send()
         .await
         .map_err(|e| format!("Failed to post to Discord: {e}"))?;
@@ -762,6 +873,9 @@ struct TeamInviteBundle {
 #[tauri::command]
 pub async fn granite_discord_export_invite_code() -> Result<String, String> {
     use base64::Engine;
+    if !is_current_user_discord_owner() {
+        return Err("Only the team owner can export the Discord invite code.".to_string());
+    }
     let cfg = load_discord_config_raw()?;
     if cfg.bot_token.trim().is_empty() || cfg.ai_channel_id.trim().is_empty() {
         return Err("Configure Discord Bot Token and AI Channel ID first.".to_string());
@@ -815,6 +929,8 @@ pub async fn granite_discord_import_invite_code(
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GraniteNote {
     pub id: String,
+    #[serde(default)]
+    pub number: u32,
     pub target: String,
     #[serde(default = "default_note_kind")]
     pub target_kind: String,
@@ -826,6 +942,8 @@ pub struct GraniteNote {
     pub author: String,
     pub created_at: String,
     #[serde(default)]
+    pub mentions: Vec<String>,
+    #[serde(default)]
     pub resolved: bool,
     #[serde(default)]
     pub resolved_by: Option<String>,
@@ -833,6 +951,14 @@ pub struct GraniteNote {
     pub resolved_at: Option<String>,
     #[serde(default)]
     pub resolution_note: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DiscordMemberInfo {
+    pub id: String,
+    pub username: String,
+    pub display_name: String,
+    pub avatar_url: Option<String>,
 }
 
 fn default_note_kind() -> String {
@@ -847,11 +973,34 @@ struct NotesFileWrapper {
 
 fn resolve_notes_repo(repo_path: Option<String>) -> Result<PathBuf, String> {
     if let Some(p) = repo_path.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        return Ok(PathBuf::from(p));
+        let pb = PathBuf::from(p);
+        if pb.is_dir() {
+            return Ok(pb);
+        }
     }
     let cfg = load_discord_config_raw().unwrap_or_default();
     if !cfg.default_repo_path.trim().is_empty() {
-        return Ok(PathBuf::from(cfg.default_repo_path.trim()));
+        let pb = PathBuf::from(cfg.default_repo_path.trim());
+        if pb.is_dir() {
+            return Ok(pb);
+        }
+    }
+    // Auto-detect Documents/OurGame or Documents/our-game (including OneDrive on Windows)
+    let mut roots: Vec<PathBuf> = Vec::new();
+    if let Some(docs) = dirs::document_dir() {
+        roots.push(docs);
+    }
+    if let Some(home) = dirs::home_dir() {
+        roots.push(home.join("Documents"));
+        roots.push(home.join("OneDrive").join("Documents"));
+    }
+    for root in roots {
+        for name in ["OurGame", "our-game"] {
+            let candidate = root.join(name);
+            if candidate.join(".granite").is_dir() || candidate.join("project.godot").is_file() {
+                return Ok(candidate);
+            }
+        }
     }
     Err("Select your project repo folder first.".to_string())
 }
@@ -864,10 +1013,36 @@ fn load_notes_from_disk(repo: &Path) -> Vec<GraniteNote> {
     let Ok(raw) = std::fs::read_to_string(&path) else {
         return Vec::new();
     };
-    if let Ok(wrapper) = serde_json::from_str::<NotesFileWrapper>(&raw) {
-        return wrapper.notes;
+    let mut notes = if let Ok(wrapper) = serde_json::from_str::<NotesFileWrapper>(&raw) {
+        wrapper.notes
+    } else {
+        serde_json::from_str::<Vec<GraniteNote>>(&raw).unwrap_or_default()
+    };
+    // Ensure every note has a stable sequential number (#1, #2, #3...)
+    let mut next_num: u32 = notes.iter().map(|n| n.number).max().unwrap_or(0);
+    for n in notes.iter_mut() {
+        if n.number == 0 {
+            next_num += 1;
+            n.number = next_num;
+        }
     }
-    serde_json::from_str::<Vec<GraniteNote>>(&raw).unwrap_or_default()
+    notes
+}
+
+fn format_discord_mention_token(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.starts_with("<@") && trimmed.ends_with('>') {
+        return trimmed.to_string();
+    }
+    let digits = trimmed.trim_start_matches('@');
+    if !digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit()) {
+        return format!("<@{digits}>");
+    }
+    if trimmed.starts_with('@') {
+        trimmed.to_string()
+    } else {
+        format!("@{trimmed}")
+    }
 }
 
 fn save_notes_to_disk(repo: &Path, notes: &[GraniteNote]) -> Result<(), String> {
@@ -878,7 +1053,9 @@ fn save_notes_to_disk(repo: &Path, notes: &[GraniteNote]) -> Result<(), String> 
         notes: notes.to_vec(),
     })
     .map_err(|e| format!("Failed to serialize notes: {e}"))?;
-    std::fs::write(&path, json).map_err(|e| format!("Failed to write notes.json: {e}"))?;
+    let tmp = dir.join(format!(".notes.{}.tmp", std::process::id()));
+    std::fs::write(&tmp, json).map_err(|e| format!("Failed to write notes.json: {e}"))?;
+    std::fs::rename(&tmp, &path).map_err(|e| format!("Failed to save notes.json: {e}"))?;
     Ok(())
 }
 
@@ -890,10 +1067,14 @@ async fn try_post_note_to_discord(message: &str) {
     if cfg.bot_token.trim().is_empty() || channel_id.is_empty() {
         return;
     }
+    let trimmed = truncate_discord_content(message, 1990);
     if let Ok(client) = discord_client(&cfg.bot_token) {
         let _ = client
             .post(format!("{DISCORD_API}/channels/{channel_id}/messages"))
-            .json(&serde_json::json!({ "content": message }))
+            .json(&serde_json::json!({
+                "content": trimmed,
+                "allowed_mentions": { "parse": ["users"] }
+            }))
             .send()
             .await;
     }
@@ -916,6 +1097,7 @@ pub async fn granite_notes_add(
     note: String,
     scene_context: Option<String>,
     author: Option<String>,
+    mentions: Option<Vec<String>>,
 ) -> Result<GraniteNote, String> {
     let repo = resolve_notes_repo(repo_path)?;
     let clean_note = note.trim();
@@ -959,9 +1141,19 @@ pub async fn granite_notes_add(
         })
         .unwrap_or_else(|| "team".to_string());
 
+    let mut notes = load_notes_from_disk(&repo);
+    let next_num = notes.iter().map(|n| n.number).max().unwrap_or(0) + 1;
+    let mention_list: Vec<String> = mentions
+        .unwrap_or_default()
+        .into_iter()
+        .map(|m| m.trim().to_string())
+        .filter(|m| !m.is_empty())
+        .collect();
+
     let now = chrono::Utc::now();
     let entry = GraniteNote {
         id: format!("note-{}", now.timestamp_millis()),
+        number: next_num,
         target: final_target,
         target_kind: final_kind,
         context_items: ctx,
@@ -969,22 +1161,248 @@ pub async fn granite_notes_add(
         note: clean_note.to_string(),
         author: who.clone(),
         created_at: now.to_rfc3339(),
+        mentions: mention_list.clone(),
         resolved: false,
         resolved_by: None,
         resolved_at: None,
         resolution_note: None,
     };
 
-    let mut notes = load_notes_from_disk(&repo);
     notes.push(entry.clone());
     save_notes_to_disk(&repo, &notes)?;
 
+    let ping_prefix = if mention_list.is_empty() {
+        String::new()
+    } else {
+        let formatted: Vec<String> = mention_list
+            .iter()
+            .map(|m| format_discord_mention_token(m))
+            .collect();
+        format!("{} ", formatted.join(" "))
+    };
     let discord_msg = format!(
-        "[NOTE · #{} · @{}] Target: `{}` — {}",
-        entry.id, who, entry.target, entry.note
+        "{ping_prefix}[NOTE #{} · @{}] Target: `{}` — {}",
+        entry.number, who, entry.target, entry.note
     );
     try_post_note_to_discord(&discord_msg).await;
 
+    Ok(entry)
+}
+
+#[tauri::command]
+pub async fn granite_discord_list_members() -> Result<Vec<DiscordMemberInfo>, String> {
+    let cfg = load_discord_config_raw()?;
+    if cfg.bot_token.trim().is_empty() {
+        return Ok(Vec::new());
+    }
+    let client = discord_client(&cfg.bot_token)?;
+    let mut map: std::collections::BTreeMap<String, DiscordMemberInfo> =
+        std::collections::BTreeMap::new();
+
+    // 1. Try Guild Members endpoint (works when Server Members Intent is enabled)
+    if !cfg.guild_id.trim().is_empty() {
+        if let Ok(resp) = client
+            .get(format!(
+                "{DISCORD_API}/guilds/{}/members?limit=100",
+                cfg.guild_id.trim()
+            ))
+            .send()
+            .await
+        {
+            if resp.status().is_success() {
+                if let Ok(list) = resp.json::<Vec<serde_json::Value>>().await {
+                    for m in list {
+                        let u = &m["user"];
+                        if u["bot"].as_bool().unwrap_or(false) {
+                            continue;
+                        }
+                        let id = u["id"].as_str().unwrap_or("").trim().to_string();
+                        if id.is_empty() {
+                            continue;
+                        }
+                        let username = u["username"].as_str().unwrap_or("member").to_string();
+                        let display_name = m["nick"]
+                            .as_str()
+                            .filter(|s| !s.trim().is_empty())
+                            .or_else(|| {
+                                u["global_name"]
+                                    .as_str()
+                                    .filter(|s| !s.trim().is_empty())
+                            })
+                            .unwrap_or(&username)
+                            .to_string();
+                        let avatar_url = u["avatar"].as_str().map(|hash| {
+                            format!("https://cdn.discordapp.com/avatars/{id}/{hash}.png?size=64")
+                        });
+                        map.insert(
+                            id.clone(),
+                            DiscordMemberInfo {
+                                id,
+                                username,
+                                display_name,
+                                avatar_url,
+                            },
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. Fallback / supplement: collect unique non-bot authors from #ai-chat & #team-chat
+    for ch_id in [cfg.ai_channel_id.trim(), cfg.team_channel_id.trim()] {
+        if ch_id.is_empty() {
+            continue;
+        }
+        if let Ok(resp) = client
+            .get(format!("{DISCORD_API}/channels/{ch_id}/messages?limit=50"))
+            .send()
+            .await
+        {
+            if resp.status().is_success() {
+                if let Ok(list) = resp.json::<Vec<serde_json::Value>>().await {
+                    for msg in list {
+                        let u = &msg["author"];
+                        if u["bot"].as_bool().unwrap_or(false) {
+                            continue;
+                        }
+                        let id = u["id"].as_str().unwrap_or("").trim().to_string();
+                        if id.is_empty() || map.contains_key(&id) {
+                            continue;
+                        }
+                        let username = u["username"].as_str().unwrap_or("member").to_string();
+                        let display_name = u["global_name"]
+                            .as_str()
+                            .filter(|s| !s.trim().is_empty())
+                            .unwrap_or(&username)
+                            .to_string();
+                        let avatar_url = u["avatar"].as_str().map(|hash| {
+                            format!("https://cdn.discordapp.com/avatars/{id}/{hash}.png?size=64")
+                        });
+                        map.insert(
+                            id.clone(),
+                            DiscordMemberInfo {
+                                id,
+                                username,
+                                display_name,
+                                avatar_url,
+                            },
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    // 3. Always include configured owner if not already present
+    if !cfg.owner_discord_id.trim().is_empty() && !map.contains_key(cfg.owner_discord_id.trim()) {
+        let oid = cfg.owner_discord_id.trim().to_string();
+        let oname = if cfg.owner_username.trim().is_empty() {
+            "brizzad".to_string()
+        } else {
+            cfg.owner_username.trim().to_string()
+        };
+        map.insert(
+            oid.clone(),
+            DiscordMemberInfo {
+                id: oid,
+                username: oname.clone(),
+                display_name: oname,
+                avatar_url: None,
+            },
+        );
+    }
+
+    Ok(map.into_values().collect())
+}
+
+#[tauri::command]
+pub async fn granite_notes_mention(
+    repo_path: Option<String>,
+    note_ref: String,
+    mentions: Vec<String>,
+    message: Option<String>,
+    channel_kind: Option<String>,
+) -> Result<GraniteNote, String> {
+    let repo = resolve_notes_repo(repo_path)?;
+    let mut notes = load_notes_from_disk(&repo);
+    let clean_ref = note_ref.trim().trim_start_matches('#');
+    let parsed_num = clean_ref.parse::<u32>().ok();
+
+    let mut target_idx: Option<usize> = None;
+    for (idx, item) in notes.iter().enumerate() {
+        if item.id == clean_ref || (parsed_num.is_some() && Some(item.number) == parsed_num) {
+            target_idx = Some(idx);
+            break;
+        }
+    }
+    let Some(idx) = target_idx else {
+        return Err(format!("Note `{note_ref}` not found."));
+    };
+
+    let clean_mentions: Vec<String> = mentions
+        .into_iter()
+        .map(|m| m.trim().to_string())
+        .filter(|m| !m.is_empty())
+        .collect();
+    for m in &clean_mentions {
+        if !notes[idx].mentions.contains(m) {
+            notes[idx].mentions.push(m.clone());
+        }
+    }
+    let cfg = load_discord_config_raw()?;
+    let kind = channel_kind.as_deref().unwrap_or("team");
+    let ch_id = if kind == "ai" {
+        cfg.ai_channel_id.trim()
+    } else if !cfg.team_channel_id.trim().is_empty() {
+        cfg.team_channel_id.trim()
+    } else {
+        cfg.ai_channel_id.trim()
+    };
+    if cfg.bot_token.trim().is_empty() || ch_id.is_empty() {
+        return Err("Discord is not configured yet. Join Team Discord first.".to_string());
+    }
+
+    let entry = notes[idx].clone();
+    let pings: Vec<String> = clean_mentions
+        .iter()
+        .map(|m| format_discord_mention_token(m))
+        .collect();
+    let ping_str = if pings.is_empty() {
+        String::new()
+    } else {
+        format!("{} ", pings.join(" "))
+    };
+    let extra = message
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| format!("\n> {s}"))
+        .unwrap_or_default();
+    let content = truncate_discord_content(
+        &format!(
+            "{ping_str}**[Note #{}]** `{}` — {}{extra}",
+            entry.number, entry.target, entry.note
+        ),
+        1990,
+    );
+    let client = discord_client(&cfg.bot_token)?;
+    let resp = client
+        .post(format!("{DISCORD_API}/channels/{ch_id}/messages"))
+        .json(&serde_json::json!({
+            "content": content,
+            "allowed_mentions": { "parse": ["users"] }
+        }))
+        .send()
+        .await
+        .map_err(|e| format!("Failed to post mention to Discord: {e}"))?;
+    if !resp.status().is_success() {
+        let status = resp.status();
+        let detail = resp.text().await.unwrap_or_default();
+        return Err(format!("Discord API error {status}: {detail}"));
+    }
+
+    save_notes_to_disk(&repo, &notes)?;
     Ok(entry)
 }
 
@@ -1010,9 +1428,11 @@ pub async fn granite_notes_resolve(
         })
         .unwrap_or_else(|| "team".to_string());
 
+    let clean_id = note_id.trim().trim_start_matches('#');
+    let parsed_num = clean_id.parse::<u32>().ok();
     let mut updated: Option<GraniteNote> = None;
     for item in notes.iter_mut() {
-        if item.id == note_id.trim() {
+        if item.id == clean_id || (parsed_num.is_some() && Some(item.number) == parsed_num) {
             item.resolved = resolved;
             item.resolved_by = if resolved { Some(who.clone()) } else { None };
             item.resolved_at = if resolved {
@@ -1041,9 +1461,14 @@ pub async fn granite_notes_resolve(
         .as_deref()
         .map(|s| format!(" — {s}"))
         .unwrap_or_default();
+    let num_label = if entry.number > 0 {
+        format!("#{}", entry.number)
+    } else {
+        format!("#{}", entry.id)
+    };
     let discord_msg = format!(
-        "[{verb} · #{} · by @{who}] Target: `{}`{suffix}",
-        entry.id, entry.target
+        "[{verb} · {num_label} · by @{who}] Target: `{}`{suffix}",
+        entry.target
     );
     try_post_note_to_discord(&discord_msg).await;
 
@@ -1067,16 +1492,26 @@ fn find_in_path(names: &[&str]) -> Option<PathBuf> {
     let path_var = std::env::var_os("PATH")?;
     for dir in std::env::split_paths(&path_var) {
         for name in names {
-            let candidate = dir.join(name);
-            if candidate.is_file() {
-                return Some(candidate);
-            }
             #[cfg(target_os = "windows")]
             {
-                for ext in [".exe", ".cmd", ".bat"] {
+                // On Windows, NEVER return extensionless POSIX npm/VSCode shell shims;
+                // only return real Windows executables (.exe preferred over .cmd/.bat/.com).
+                for ext in [".exe", ".cmd", ".bat", ".com"] {
                     let with_ext = dir.join(format!("{name}{ext}"));
                     if with_ext.is_file() {
                         return Some(with_ext);
+                    }
+                }
+            }
+            #[cfg(not(target_os = "windows"))]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let candidate = dir.join(name);
+                if candidate.is_file() {
+                    if let Ok(meta) = std::fs::metadata(&candidate) {
+                        if meta.permissions().mode() & 0o111 != 0 {
+                            return Some(candidate);
+                        }
                     }
                 }
             }
@@ -1184,6 +1619,15 @@ fn detect_single_ai_app(id: &str) -> Option<PathBuf> {
         _ => (&[], Vec::new()),
     };
 
+    // On Windows desktop apps, prefer native GUI .exe in extra_paths over CLI .cmd shims in PATH
+    let prefer_extra_first = matches!(id, "cursor" | "windsurf" | "agy" | "claude-desktop");
+    if prefer_extra_first {
+        for p in &extra_paths {
+            if p.is_file() {
+                return Some(p.clone());
+            }
+        }
+    }
     if let Some(found) = find_in_path(path_names) {
         return Some(found);
     }
@@ -1202,38 +1646,74 @@ fn find_bundled_godot_binary() -> Option<PathBuf> {
             return Some(p);
         }
     }
+    let mut search_roots: Vec<PathBuf> = Vec::new();
+    #[cfg(target_os = "linux")]
+    if let Ok(appimage) = std::env::var("APPIMAGE") {
+        if let Some(parent) = Path::new(appimage.trim()).parent() {
+            search_roots.push(parent.to_path_buf());
+        }
+    }
     if let Ok(exe) = std::env::current_exe() {
         for ancestor in exe.ancestors().skip(1).take(5) {
-            let gdir = ancestor.join("godot-granite");
-            for sub in [gdir.clone(), gdir.join("bin")] {
-                if let Ok(entries) = std::fs::read_dir(&sub) {
-                    for entry in entries.flatten() {
-                        let p = entry.path();
-                        let name = p
-                            .file_name()
-                            .and_then(|n| n.to_str())
-                            .unwrap_or("")
-                            .to_lowercase();
-                        if !name.starts_with("godot")
-                            || name.contains("console")
-                            || name.ends_with(".pdb")
-                            || name.ends_with(".debugsymbols")
-                        {
+            search_roots.push(ancestor.to_path_buf());
+        }
+    }
+    if let Some(data_dir) = dirs::data_local_dir() {
+        search_roots.push(data_dir.join("granite"));
+    }
+
+    let mut matches: Vec<PathBuf> = Vec::new();
+    for root in search_roots {
+        let gdir = root.join("godot-granite");
+        for sub in [gdir.clone(), gdir.join("bin")] {
+            if let Ok(entries) = std::fs::read_dir(&sub) {
+                for entry in entries.flatten() {
+                    let p = entry.path();
+                    if !p.is_file() {
+                        continue;
+                    }
+                    let name = p
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or("")
+                        .to_lowercase();
+                    if !name.starts_with("godot")
+                        || name.contains("console")
+                        || name.ends_with(".pdb")
+                        || name.ends_with(".debugsymbols")
+                        || name.ends_with(".dll")
+                        || name.ends_with(".so")
+                        || name.ends_with(".zip")
+                    {
+                        continue;
+                    }
+                    #[cfg(target_os = "windows")]
+                    if !name.ends_with(".exe") {
+                        continue;
+                    }
+                    #[cfg(not(target_os = "windows"))]
+                    {
+                        use std::os::unix::fs::PermissionsExt;
+                        if name.ends_with(".exe") {
                             continue;
                         }
-                        #[cfg(target_os = "windows")]
-                        if !name.ends_with(".exe") {
+                        let is_exec = std::fs::metadata(&p)
+                            .map(|m| m.permissions().mode() & 0o111 != 0)
+                            .unwrap_or(false);
+                        if !is_exec {
                             continue;
-                        }
-                        if p.is_file() {
-                            return Some(p);
                         }
                     }
+                    matches.push(p);
                 }
             }
         }
     }
-    None
+    if !matches.is_empty() {
+        matches.sort();
+        return matches.into_iter().next();
+    }
+    find_in_path(&["godot-granite"])
 }
 
 fn resolve_launch_project_dir(project_dir: Option<String>) -> PathBuf {
@@ -1249,7 +1729,15 @@ fn resolve_launch_project_dir(project_dir: Option<String>) -> PathBuf {
             return p;
         }
     }
+    let mut doc_roots: Vec<PathBuf> = Vec::new();
     if let Some(docs) = dirs::document_dir() {
+        doc_roots.push(docs);
+    }
+    if let Some(home) = dirs::home_dir() {
+        doc_roots.push(home.join("Documents"));
+        doc_roots.push(home.join("OneDrive").join("Documents"));
+    }
+    for docs in doc_roots {
         for name in ["OurGame", "our-game"] {
             let p = docs.join(name);
             if p.is_dir() {
@@ -1336,28 +1824,25 @@ pub async fn granite_launch_ai_app(
 
     #[cfg(target_os = "windows")]
     {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NEW_CONSOLE: u32 = 0x00000010;
+
         if is_terminal {
-            // Prefer Windows Terminal if available, otherwise standard cmd.exe window
-            let mut cmd = if find_in_path(&["wt"]).is_some() {
-                let mut c = std::process::Command::new("wt.exe");
-                c.args(["-d", &dir_str, "cmd.exe", "/K", &format!("\"{exe_str}\"")]);
-                c
-            } else {
-                let mut c = std::process::Command::new("cmd.exe");
-                c.args([
-                    "/C",
-                    "start",
-                    &format!("Granite AI — {app_id}"),
-                    "/D",
-                    &dir_str,
-                    "cmd.exe",
-                    "/K",
-                    &format!("\"{exe_str}\""),
-                ]);
-                c
-            };
-            cmd.env("GRANITE_REPO_PATH", &dir_str)
-                .env("GRANITE_PYTHON", &py);
+            // Launch powershell.exe directly with CREATE_NEW_CONSOLE and pass the executable
+            // via env var so spaces, parentheses, &, or quotes never undergo cmd.exe parsing!
+            let mut cmd = std::process::Command::new("powershell.exe");
+            cmd.args([
+                "-NoLogo",
+                "-NoProfile",
+                "-NoExit",
+                "-Command",
+                "& $env:GRANITE_LAUNCH_EXE",
+            ])
+            .current_dir(&dir)
+            .creation_flags(CREATE_NEW_CONSOLE)
+            .env("GRANITE_LAUNCH_EXE", &exe_str)
+            .env("GRANITE_REPO_PATH", &dir_str)
+            .env("GRANITE_PYTHON", &py);
             if let Some(ref g) = godot_bin {
                 cmd.env("GRANITE_GODOT_PATH", g);
             }
@@ -1439,6 +1924,7 @@ pub async fn granite_launch_godot(project_dir: Option<String>) -> Result<String,
             .to_string()
     })?;
     let dir = resolve_launch_project_dir(project_dir);
+    let py = python_cmd_name();
     let mut cmd = std::process::Command::new(&exe);
     if dir.join("project.godot").is_file() {
         cmd.args(["--path", &dir.to_string_lossy(), "--editor"]);
@@ -1448,6 +1934,11 @@ pub async fn granite_launch_godot(project_dir: Option<String>) -> Result<String,
     if let Some(parent) = exe.parent() {
         cmd.current_dir(parent);
     }
+    cmd.env("GRANITE_REPO_PATH", &dir)
+        .env("GRANITE_PYTHON", &py)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
     cmd.spawn()
         .map_err(|e| format!("Failed to launch Godot Granite Edition: {e}"))?;
     Ok(format!("Launched Godot Granite Edition ({})", exe.display()))

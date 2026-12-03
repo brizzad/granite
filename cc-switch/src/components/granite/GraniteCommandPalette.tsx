@@ -33,6 +33,7 @@ import {
 import { mcpApi } from "@/lib/api/mcp";
 import { skillsApi } from "@/lib/api/skills";
 import { useVoice } from "@/contexts/VoiceContext";
+import { useGraniteAccount } from "@/components/granite/GraniteAccountBadge";
 import type { GlobalPage } from "@/lib/navigation";
 
 interface GraniteCommandPaletteProps {
@@ -47,6 +48,8 @@ export function GraniteCommandPalette({
   const [open, setOpen] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
   const voice = useVoice();
+  const { account } = useGraniteAccount();
+  const isOwner = Boolean(account?.is_owner);
 
   // Global Ctrl+K / Cmd+K shortcut
   useEffect(() => {
@@ -130,45 +133,49 @@ export function GraniteCommandPalette({
             <CommandEmpty>No matching Granite actions.</CommandEmpty>
 
             <CommandGroup heading="Godot Vibecoding Actions">
-              <CommandItem
-                onSelect={() => {
-                  setOpen(false);
-                  onNewOrchProject();
-                }}
-              >
-                <Plus className="mr-2 h-4 w-4" />
-                <span>New Game Task (OpenCode GLM-5.3-Flash)</span>
-              </CommandItem>
-              <CommandItem
-                onSelect={() => {
-                  setOpen(false);
-                  onNewOrchProject("/godot ");
-                }}
-              >
-                <Gamepad2 className="mr-2 h-4 w-4 text-primary" />
-                <span>/godot — Build a Godot 4 Feature or Scene</span>
-                <span className="ml-auto text-xs text-fg-3">/godot</span>
-              </CommandItem>
-              <CommandItem
-                onSelect={() => {
-                  setOpen(false);
-                  onNewOrchProject("/asset ");
-                }}
-              >
-                <Box className="mr-2 h-4 w-4 text-primary" />
-                <span>/asset — Create 3D/2D Asset & Import to Godot</span>
-                <span className="ml-auto text-xs text-fg-3">/asset</span>
-              </CommandItem>
-              <CommandItem
-                onSelect={() => {
-                  setOpen(false);
-                  onNewOrchProject("/fix ");
-                }}
-              >
-                <Bug className="mr-2 h-4 w-4 text-primary" />
-                <span>/fix — Diagnose & Fix a Godot Bug</span>
-                <span className="ml-auto text-xs text-fg-3">/fix</span>
-              </CommandItem>
+              {isOwner && (
+                <>
+                  <CommandItem
+                    onSelect={() => {
+                      setOpen(false);
+                      onNewOrchProject();
+                    }}
+                  >
+                    <Plus className="mr-2 h-4 w-4" />
+                    <span>New Game Task (OpenCode GLM-5.3-Flash)</span>
+                  </CommandItem>
+                  <CommandItem
+                    onSelect={() => {
+                      setOpen(false);
+                      onNewOrchProject("/godot ");
+                    }}
+                  >
+                    <Gamepad2 className="mr-2 h-4 w-4 text-primary" />
+                    <span>/godot — Build a Godot 4 Feature or Scene</span>
+                    <span className="ml-auto text-xs text-fg-3">/godot</span>
+                  </CommandItem>
+                  <CommandItem
+                    onSelect={() => {
+                      setOpen(false);
+                      onNewOrchProject("/asset ");
+                    }}
+                  >
+                    <Box className="mr-2 h-4 w-4 text-primary" />
+                    <span>/asset — Create 3D/2D Asset & Import to Godot</span>
+                    <span className="ml-auto text-xs text-fg-3">/asset</span>
+                  </CommandItem>
+                  <CommandItem
+                    onSelect={() => {
+                      setOpen(false);
+                      onNewOrchProject("/fix ");
+                    }}
+                  >
+                    <Bug className="mr-2 h-4 w-4 text-primary" />
+                    <span>/fix — Diagnose & Fix a Godot Bug</span>
+                    <span className="ml-auto text-xs text-fg-3">/fix</span>
+                  </CommandItem>
+                </>
+              )}
               <CommandItem
                 onSelect={() => {
                   setOpen(false);
@@ -183,10 +190,12 @@ export function GraniteCommandPalette({
                 </span>
                 <span className="ml-auto text-xs text-fg-3">Alt+V</span>
               </CommandItem>
-              <CommandItem onSelect={() => void handleSyncAll()}>
-                <RefreshCw className="mr-2 h-4 w-4" />
-                <span>Sync All MCPs & Skills to OpenCode</span>
-              </CommandItem>
+              {isOwner && (
+                <CommandItem onSelect={() => void handleSyncAll()}>
+                  <RefreshCw className="mr-2 h-4 w-4" />
+                  <span>Sync All MCPs & Skills to OpenCode</span>
+                </CommandItem>
+              )}
             </CommandGroup>
 
             <div className="my-1 h-px bg-border" />
@@ -196,59 +205,71 @@ export function GraniteCommandPalette({
                 <Gamepad2 className="mr-2 h-4 w-4 text-primary" />
                 <span>Projects (OurGame — Click & Start Vibecoding)</span>
               </CommandItem>
-              <CommandItem onSelect={() => runNav("orchestrator")}>
-                <Gamepad2 className="mr-2 h-4 w-4" />
-                <span>Granite Game Studio (Tasks, Agents & Setup)</span>
+              <CommandItem onSelect={() => runNav("discordHub")}>
+                <Sparkles className="mr-2 h-4 w-4" />
+                <span>Team Hub (AI Launch, Notes, Discord & GitHub)</span>
               </CommandItem>
               <CommandItem onSelect={() => runNav("gitWorkflow")}>
                 <FolderGit2 className="mr-2 h-4 w-4" />
                 <span>Team Git & LFS Workflow (Branches, Sync & Asset Locks)</span>
               </CommandItem>
-              <CommandItem onSelect={() => runNav("mcpBrowser")}>
-                <Compass className="mr-2 h-4 w-4" />
-                <span>MCP Browser (Godot, Blender, Docs & Git)</span>
-              </CommandItem>
-              <CommandItem onSelect={() => runNav("skillBrowser")}>
-                <BookMarked className="mr-2 h-4 w-4" />
-                <span>Skill Browser (OpenCode & Team Dev Skills)</span>
-              </CommandItem>
-              <CommandItem onSelect={() => runNav("mcp")}>
-                <Server className="mr-2 h-4 w-4" />
-                <span>Installed MCP Servers</span>
-              </CommandItem>
-              <CommandItem onSelect={() => runNav("skills")}>
-                <Layers className="mr-2 h-4 w-4" />
-                <span>Installed Skills</span>
-              </CommandItem>
+              {isOwner && (
+                <>
+                  <CommandItem onSelect={() => runNav("orchestrator")}>
+                    <Gamepad2 className="mr-2 h-4 w-4" />
+                    <span>Granite Game Studio (Tasks, Agents & Setup)</span>
+                  </CommandItem>
+                  <CommandItem onSelect={() => runNav("mcpBrowser")}>
+                    <Compass className="mr-2 h-4 w-4" />
+                    <span>MCP Browser (Godot, Blender, Docs & Git)</span>
+                  </CommandItem>
+                  <CommandItem onSelect={() => runNav("skillBrowser")}>
+                    <BookMarked className="mr-2 h-4 w-4" />
+                    <span>Skill Browser (OpenCode & Team Dev Skills)</span>
+                  </CommandItem>
+                  <CommandItem onSelect={() => runNav("mcp")}>
+                    <Server className="mr-2 h-4 w-4" />
+                    <span>Installed MCP Servers</span>
+                  </CommandItem>
+                  <CommandItem onSelect={() => runNav("skills")}>
+                    <Layers className="mr-2 h-4 w-4" />
+                    <span>Installed Skills</span>
+                  </CommandItem>
+                </>
+              )}
               <CommandItem onSelect={() => runNav("settings")}>
                 <Settings className="mr-2 h-4 w-4" />
                 <span>Settings</span>
               </CommandItem>
             </CommandGroup>
 
-            <div className="my-1 h-px bg-border" />
+            {isOwner && (
+              <>
+                <div className="my-1 h-px bg-border" />
 
-            <CommandGroup heading="One-Click Agent Stack Presets">
-              {GRANITE_STACK_PRESETS.map((preset) => (
-                <CommandItem
-                  key={preset.id}
-                  onSelect={() => void handleApplyPreset(preset)}
-                  disabled={busyId === preset.id}
-                >
-                  {busyId === preset.id ? (
-                    <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-                  ) : (
-                    <Sparkles className="mr-2 h-4 w-4 text-primary" />
-                  )}
-                  <div className="flex flex-col">
-                    <span>{preset.name}</span>
-                    <span className="text-[11px] text-fg-3">
-                      {preset.tagline}
-                    </span>
-                  </div>
-                </CommandItem>
-              ))}
-            </CommandGroup>
+                <CommandGroup heading="One-Click Agent Stack Presets">
+                  {GRANITE_STACK_PRESETS.map((preset) => (
+                    <CommandItem
+                      key={preset.id}
+                      onSelect={() => void handleApplyPreset(preset)}
+                      disabled={busyId === preset.id}
+                    >
+                      {busyId === preset.id ? (
+                        <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                      ) : (
+                        <Sparkles className="mr-2 h-4 w-4 text-primary" />
+                      )}
+                      <div className="flex flex-col">
+                        <span>{preset.name}</span>
+                        <span className="text-[11px] text-fg-3">
+                          {preset.tagline}
+                        </span>
+                      </div>
+                    </CommandItem>
+                  ))}
+                </CommandGroup>
+              </>
+            )}
           </CommandList>
         </Command>
       </DialogContent>

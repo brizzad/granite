@@ -34,13 +34,26 @@ function Refresh-SessionPath {
 }
 
 function Find-RealPython {
-    foreach ($candidate in @(
-        { & python -c "import sys; print(sys.executable)" 2>$null },
-        { & py -3 -c "import sys; print(sys.executable)" 2>$null }
-    )) {
+    # Inspect candidate binaries BEFORE executing so Windows 11's Microsoft Store alias never pops up
+    foreach ($cmdName in @("python", "python3")) {
+        $cmds = Get-Command $cmdName -All -CommandType Application -ErrorAction SilentlyContinue
+        foreach ($cmd in $cmds) {
+            $src = $cmd.Source
+            if ($src -and ($src -notmatch "WindowsApps") -and (Test-Path -LiteralPath $src)) {
+                try {
+                    $out = (& $src -c "import sys; print(sys.executable)" 2>$null) | Select-Object -First 1
+                    if ($out -and ($out -notmatch "WindowsApps") -and (Test-Path -LiteralPath $out.Trim())) {
+                        return $out.Trim()
+                    }
+                } catch {}
+            }
+        }
+    }
+    $pyCmd = Get-Command py -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($pyCmd -and $pyCmd.Source -and ($pyCmd.Source -notmatch "WindowsApps")) {
         try {
-            $out = (& $candidate) | Select-Object -First 1
-            if ($out -and (Test-Path -LiteralPath $out.Trim()) -and ($out -notmatch "WindowsApps")) {
+            $out = (& $pyCmd.Source -3 -c "import sys; print(sys.executable)" 2>$null) | Select-Object -First 1
+            if ($out -and ($out -notmatch "WindowsApps") -and (Test-Path -LiteralPath $out.Trim())) {
                 return $out.Trim()
             }
         } catch {}
@@ -94,8 +107,12 @@ if (-not $SkipPrereqs) {
             foreach ($pkg in $missing) {
                 Write-Host "Installing $pkg via winget..." -ForegroundColor Gray
                 & winget install --id $pkg -e --accept-source-agreements --accept-package-agreements
+                if ($LASTEXITCODE -eq 0) {
+                    $installedAny = $true
+                } else {
+                    Write-Host "  [WARNING] winget install $pkg exited with code $LASTEXITCODE" -ForegroundColor Yellow
+                }
             }
-            $installedAny = $true
             Write-Host "[Granite] Refreshing PATH..." -ForegroundColor Gray
             Refresh-SessionPath
         } else {
@@ -114,7 +131,11 @@ if (-not (Get-Command opencode -ErrorAction SilentlyContinue)) {
     if (Get-Command npm -ErrorAction SilentlyContinue) {
         Write-Host "[Granite] Installing OpenCode CLI (opencode-ai)..." -ForegroundColor Cyan
         & npm install -g opencode-ai 2>$null
-        Refresh-SessionPath
+        if ($LASTEXITCODE -eq 0) {
+            Refresh-SessionPath
+        } else {
+            Write-Host "  [WARNING] OpenCode CLI install skipped (npm exit $LASTEXITCODE)." -ForegroundColor Yellow
+        }
     }
 }
 
@@ -132,8 +153,9 @@ if (Test-Path -LiteralPath $GodotExe) {
 Write-Host "[Granite] Launching Granite Studio..." -ForegroundColor Green
 try {
     $proc = Start-Process -FilePath $GraniteExe -WorkingDirectory $RootDir -PassThru
+    $null = $proc.Handle
     Start-Sleep -Milliseconds 1200
-    if ($proc.HasExited -and $proc.ExitCode -ne 0) {
+    if ($proc.HasExited -and $null -ne $proc.ExitCode -and $proc.ExitCode -ne 0) {
         Write-Host ""
         Write-Host "[ERROR] Granite.exe exited immediately with code $($proc.ExitCode)." -ForegroundColor Red
         Write-Host "Try running the 1-command updater to repair your install:" -ForegroundColor Yellow

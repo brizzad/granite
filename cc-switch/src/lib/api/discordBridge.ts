@@ -63,6 +63,7 @@ export interface GraniteMcpInfo {
 
 export interface GraniteNote {
   id: string;
+  number: number;
   target: string;
   target_kind: string;
   context_items?: string[];
@@ -70,10 +71,18 @@ export interface GraniteNote {
   note: string;
   author: string;
   created_at: string;
+  mentions?: string[];
   resolved: boolean;
   resolved_by: string | null;
   resolved_at: string | null;
   resolution_note: string | null;
+}
+
+export interface DiscordMemberInfo {
+  id: string;
+  username: string;
+  display_name: string;
+  avatar_url: string | null;
 }
 
 export interface DetectedAiApp {
@@ -158,6 +167,7 @@ export const discordBridgeApi = {
     note: string;
     sceneContext?: string;
     author?: string;
+    mentions?: string[];
   }) =>
     invoke<GraniteNote>("granite_notes_add", {
       repoPath: params.repoPath?.trim() || null,
@@ -167,6 +177,25 @@ export const discordBridgeApi = {
       note: params.note,
       sceneContext: params.sceneContext || "",
       author: params.author || null,
+      mentions: params.mentions ?? null,
+    }),
+
+  listMembers: () =>
+    invoke<DiscordMemberInfo[]>("granite_discord_list_members"),
+
+  mentionNote: (params: {
+    repoPath?: string;
+    noteRef: string;
+    mentions: string[];
+    message?: string;
+    channelKind?: "ai" | "team";
+  }) =>
+    invoke<GraniteNote>("granite_notes_mention", {
+      repoPath: params.repoPath?.trim() || null,
+      noteRef: params.noteRef,
+      mentions: params.mentions,
+      message: params.message?.trim() || null,
+      channelKind: params.channelKind ?? "team",
     }),
 
   resolveNote: (params: {

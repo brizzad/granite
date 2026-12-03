@@ -132,7 +132,23 @@ export async function applyGranitePreset(
   );
 
   for (const id of preset.mcpIds) {
-    if (existingMcps[id]) continue;
+    const existing = existingMcps[id];
+    if (existing) {
+      if (!existing.apps?.opencode) {
+        try {
+          await mcpApi.upsertUnifiedServer({
+            ...existing,
+            apps: { ...existing.apps, opencode: true },
+          });
+          result.mcpsInstalled.push(existing.name);
+        } catch (e) {
+          result.errors.push(
+            `MCP ${existing.name}: ${e instanceof Error ? e.message : String(e)}`,
+          );
+        }
+      }
+      continue;
+    }
     const item = catalogById.get(id);
     if (!item) continue;
     try {
@@ -285,10 +301,29 @@ export async function setupGodotGameTeam(options: {
       await providersApi.add(provider, "opencode", true);
     }
     providerConfigured = true;
+    try {
+      localStorage.setItem("granite:opencode:connected", "1");
+    } catch {
+      // ignore storage errors
+    }
   } catch (e) {
     errors.push(
       `OpenCode NVIDIA provider: ${e instanceof Error ? e.message : String(e)}`,
     );
+  }
+
+  if (!providerConfigured) {
+    return {
+      providerConfigured,
+      defaultModelSet,
+      presetResult: {
+        mcpsInstalled: [],
+        reposAdded: [],
+        orchUpdated: false,
+        errors: [],
+      },
+      errors,
+    };
   }
 
   try {

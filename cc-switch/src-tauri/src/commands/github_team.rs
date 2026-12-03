@@ -142,8 +142,40 @@ fn gh_client(token: &str) -> Result<reqwest::Client, String> {
     headers.insert(AUTHORIZATION, auth_val);
     reqwest::Client::builder()
         .default_headers(headers)
+        .connect_timeout(std::time::Duration::from_secs(10))
+        .timeout(std::time::Duration::from_secs(25))
         .build()
         .map_err(|e| format!("Failed to create HTTP client: {e}"))
+}
+
+fn validate_game_repo(raw: &str) -> Result<String, String> {
+    let repo = raw.trim();
+    let mut parts = repo.split('/');
+    let (Some(owner), Some(name), None) = (parts.next(), parts.next(), parts.next()) else {
+        return Err("Repository must be in `owner/repo` format.".to_string());
+    };
+    let valid_seg = |s: &str| {
+        !s.is_empty()
+            && s != "."
+            && s != ".."
+            && s.chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+    };
+    if !valid_seg(owner) || !valid_seg(name) {
+        return Err("Invalid repository name.".to_string());
+    }
+    Ok(repo.to_string())
+}
+
+fn validate_github_username(raw: &str) -> Result<String, String> {
+    let user = raw.trim().trim_start_matches('@');
+    if user.is_empty()
+        || user.len() > 39
+        || !user.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+    {
+        return Err("Invalid GitHub username.".to_string());
+    }
+    Ok(user.to_string())
 }
 
 fn is_admin_login(login: &str) -> bool {
@@ -167,7 +199,10 @@ async fn check_repo_admin(client: &reqwest::Client, game_repo: &str, login: &str
     false
 }
 
-async fn accept_pending_invitations(client: &reqwest::Client) -> Vec<String> {
+async fn accept_pending_invitations(
+    client: &reqwest::Client,
+    expected_repo: Option<&str>,
+) -> Vec<String> {
     let mut accepted = Vec::new();
     let Ok(resp) = client
         .get("https://api.github.com/user/repository_invitations")
@@ -182,6 +217,9 @@ async fn accept_pending_invitations(client: &reqwest::Client) -> Vec<String> {
     let Ok(items) = resp.json::<Vec<serde_json::Value>>().await else {
         return accepted;
     };
+    let target = expected_repo
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
     for inv in items {
         let Some(id) = inv["id"].as_u64() else {
             continue;
@@ -190,6 +228,11 @@ async fn accept_pending_invitations(client: &reqwest::Client) -> Vec<String> {
             .as_str()
             .unwrap_or("repository")
             .to_string();
+        if let Some(expected) = target {
+            if !repo_name.eq_ignore_ascii_case(expected) {
+                continue;
+            }
+        }
         let patch_url = format!("https://api.github.com/user/repository_invitations/{id}");
         if let Ok(r) = client.patch(&patch_url).send().await {
             if r.status().is_success() {
@@ -402,7 +445,7 @@ pub async fn granite_gh_get_auth() -> Result<GithubAuthState, String> {
     };
 
     let client = gh_client(&stored.token)?;
-    let accepted = accept_pending_invitations(&client).await;
+    let accepted = accept_pending_invitations(&client, Some(&stored.game_repo)).await;
     let is_admin = check_repo_admin(&client, &stored.game_repo, &stored.login).await;
     let cli_signed_in = check_gh_cli_signed_in().await;
     let existing_dir = default_game_project_dir(&stored.game_repo)
@@ -496,7 +539,7 @@ pub async fn granite_gh_sign_in(
     let cli_signed_in = sign_in_gh_cli(trimmed, &login).await;
 
     // Automatically accept any pending repository collaborator invitations
-    let accepted = accept_pending_invitations(&client).await;
+    let accepted = accept_pending_invitations(&client, Some(&repo)).await;
     let is_admin = check_repo_admin(&client, &repo, &login).await;
 
     // Automatically clone / attach the shared game project if accessible
@@ -535,22 +578,29 @@ pub async fn granite_gh_clone_game_repo(
 ) -> Result<String, String> {
     let stored = load_stored_auth()?
         .ok_or_else(|| "Sign in with GitHub first to clone the game repository.".to_string())?;
-    let repo = game_repo.trim();
+    let repo = validate_game_repo(&game_repo)?;
     let dir = target_dir.trim();
-    if repo.is_empty() || dir.is_empty() {
-        return Err("Game repository (`owner/repo`) and destination folder are required.".to_string());
+    if dir.is_empty() {
+        return Err("Destination folder is required.".to_string());
     }
 
     let authed_url = format!(
         "https://x-access-token:{}@github.com/{}.git",
         stored.token, repo
     );
-    let (ok, _out, err) = run_git_cmd(None, &["clone", &authed_url, dir]).await?;
+    let (ok, _out, err) = run_git_cmd(None, &["clone", "--", &authed_url, dir]).await?;
     if !ok {
-        return Err(format!("Clone failed: {}", err.replace(&stored.token, "***")));
+        let safe_err = if stored.token.is_empty() {
+            err
+        } else {
+            err.replace(&stored.token, "***")
+        };
+        return Err(format!("Clone failed: {safe_err}"));
     }
 
-    // Keep clean HTTPS URL in origin, or let credential helper handle it
+    // Immediately strip PAT from .git/config so credentials are never left in plaintext
+    let clean_url = format!("https://github.com/{repo}.git");
+    let _ = run_git_cmd(Some(dir), &["remote", "set-url", "origin", &clean_url]).await;
     let _ = run_git_cmd(Some(dir), &["lfs", "install", "--local"]).await;
     let _ = run_git_cmd(Some(dir), &["lfs", "pull"]).await;
 
@@ -669,13 +719,10 @@ pub async fn granite_gh_remove_collaborator(
     game_repo: String,
     username: String,
 ) -> Result<String, String> {
-    let (_stored, client) = require_admin(&game_repo).await?;
-    let user = username.trim().trim_start_matches('@');
-    let url = format!(
-        "https://api.github.com/repos/{}/collaborators/{}",
-        game_repo.trim(),
-        user
-    );
+    let user = validate_github_username(&username)?;
+    let repo = validate_game_repo(&game_repo)?;
+    let (_stored, client) = require_admin(&repo).await?;
+    let url = format!("https://api.github.com/repos/{repo}/collaborators/{user}");
     let resp = client
         .delete(&url)
         .send()
@@ -825,6 +872,200 @@ pub async fn granite_gh_close_pr(
         return Err(format!("Failed to close PR #{pr_number}: {text}"));
     }
     Ok(format!("Closed PR #{pr_number}."))
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GithubCommitSummary {
+    pub sha: String,
+    pub message: String,
+    pub author: String,
+    pub date: String,
+    pub html_url: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GithubBranchSummary {
+    pub name: String,
+    pub sha: String,
+    pub protected: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GithubIssueSummary {
+    pub number: u64,
+    pub title: String,
+    pub author: String,
+    pub labels: Vec<String>,
+    pub html_url: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GithubRepoSummary {
+    pub repo: String,
+    pub html_url: String,
+    pub default_branch: String,
+    pub pushed_at: String,
+    pub pull_requests: Vec<GithubPullRequest>,
+    pub commits: Vec<GithubCommitSummary>,
+    pub branches: Vec<GithubBranchSummary>,
+    pub issues: Vec<GithubIssueSummary>,
+}
+
+#[tauri::command]
+pub async fn granite_gh_repo_summary(game_repo: String) -> Result<GithubRepoSummary, String> {
+    let stored = load_stored_auth()?
+        .ok_or_else(|| "Sign in with GitHub first to load repository data.".to_string())?;
+    let client = gh_client(&stored.token)?;
+    let raw_repo = game_repo.trim().to_string();
+    let repo = validate_game_repo(if raw_repo.is_empty() {
+        if stored.game_repo.trim().is_empty() {
+            "brizzad/our-game"
+        } else {
+            stored.game_repo.trim()
+        }
+    } else {
+        &raw_repo
+    })?;
+
+    let (repo_res, prs_res, commits_res, branches_res, issues_res) = tokio::join!(
+        client.get(format!("https://api.github.com/repos/{repo}")).send(),
+        client.get(format!("https://api.github.com/repos/{repo}/pulls?state=open&per_page=25")).send(),
+        client.get(format!("https://api.github.com/repos/{repo}/commits?per_page=10")).send(),
+        client.get(format!("https://api.github.com/repos/{repo}/branches?per_page=30")).send(),
+        client.get(format!("https://api.github.com/repos/{repo}/issues?state=open&per_page=40")).send(),
+    );
+
+    let repo_resp = repo_res.map_err(|e| format!("Failed to reach GitHub API: {e}"))?;
+    if !repo_resp.status().is_success() {
+        let code = repo_resp.status();
+        let detail = repo_resp.text().await.unwrap_or_default();
+        return Err(format!(
+            "GitHub API error {code} for {repo}: {}",
+            detail.chars().take(200).collect::<String>()
+        ));
+    }
+    let repo_json: serde_json::Value = repo_resp
+        .json()
+        .await
+        .map_err(|e| format!("Invalid GitHub repo response: {e}"))?;
+    let html_url = repo_json["html_url"]
+        .as_str()
+        .map(String::from)
+        .unwrap_or_else(|| format!("https://github.com/{repo}"));
+    let default_branch = repo_json["default_branch"]
+        .as_str()
+        .unwrap_or("main")
+        .to_string();
+    let pushed_at = repo_json["pushed_at"].as_str().unwrap_or("").to_string();
+
+    let mut pull_requests = Vec::new();
+    if let Ok(r) = prs_res {
+        if r.status().is_success() {
+            if let Ok(list) = r.json::<Vec<serde_json::Value>>().await {
+                for v in list {
+                    pull_requests.push(GithubPullRequest {
+                        number: v["number"].as_u64().unwrap_or(0),
+                        title: v["title"].as_str().unwrap_or("").to_string(),
+                        body: v["body"].as_str().unwrap_or("").to_string(),
+                        author: v["user"]["login"].as_str().unwrap_or("unknown").to_string(),
+                        head_branch: v["head"]["ref"].as_str().unwrap_or("").to_string(),
+                        base_branch: v["base"]["ref"].as_str().unwrap_or("main").to_string(),
+                        html_url: v["html_url"].as_str().unwrap_or("").to_string(),
+                        created_at: v["created_at"].as_str().unwrap_or("").to_string(),
+                        draft: v["draft"].as_bool().unwrap_or(false),
+                    });
+                }
+            }
+        }
+    }
+
+    let mut commits = Vec::new();
+    if let Ok(r) = commits_res {
+        if r.status().is_success() {
+            if let Ok(list) = r.json::<Vec<serde_json::Value>>().await {
+                for v in list {
+                    let sha = v["sha"].as_str().unwrap_or("").chars().take(7).collect::<String>();
+                    let msg = v["commit"]["message"]
+                        .as_str()
+                        .unwrap_or("")
+                        .lines()
+                        .next()
+                        .unwrap_or("")
+                        .to_string();
+                    let author = v["author"]["login"]
+                        .as_str()
+                        .or_else(|| v["commit"]["author"]["name"].as_str())
+                        .unwrap_or("unknown")
+                        .to_string();
+                    let date = v["commit"]["author"]["date"].as_str().unwrap_or("").to_string();
+                    let url = v["html_url"].as_str().unwrap_or("").to_string();
+                    commits.push(GithubCommitSummary {
+                        sha,
+                        message: msg,
+                        author,
+                        date,
+                        html_url: url,
+                    });
+                }
+            }
+        }
+    }
+
+    let mut branches = Vec::new();
+    if let Ok(r) = branches_res {
+        if r.status().is_success() {
+            if let Ok(list) = r.json::<Vec<serde_json::Value>>().await {
+                for v in list {
+                    branches.push(GithubBranchSummary {
+                        name: v["name"].as_str().unwrap_or("").to_string(),
+                        sha: v["commit"]["sha"].as_str().unwrap_or("").chars().take(7).collect(),
+                        protected: v["protected"].as_bool().unwrap_or(false),
+                    });
+                }
+            }
+        }
+    }
+
+    let mut issues = Vec::new();
+    if let Ok(r) = issues_res {
+        if r.status().is_success() {
+            if let Ok(list) = r.json::<Vec<serde_json::Value>>().await {
+                for v in list {
+                    if v.get("pull_request").is_some() {
+                        continue;
+                    }
+                    let labels = v["labels"]
+                        .as_array()
+                        .map(|arr| {
+                            arr.iter()
+                                .filter_map(|l| l["name"].as_str().map(String::from))
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    issues.push(GithubIssueSummary {
+                        number: v["number"].as_u64().unwrap_or(0),
+                        title: v["title"].as_str().unwrap_or("").to_string(),
+                        author: v["user"]["login"].as_str().unwrap_or("unknown").to_string(),
+                        labels,
+                        html_url: v["html_url"].as_str().unwrap_or("").to_string(),
+                        updated_at: v["updated_at"].as_str().unwrap_or("").to_string(),
+                    });
+                }
+            }
+        }
+    }
+
+    Ok(GithubRepoSummary {
+        repo,
+        html_url,
+        default_branch,
+        pushed_at,
+        pull_requests,
+        commits,
+        branches,
+        issues,
+    })
 }
 
 #[tauri::command]

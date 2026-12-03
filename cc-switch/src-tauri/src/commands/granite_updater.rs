@@ -45,6 +45,15 @@ fn load_github_token() -> Option<String> {
 }
 
 fn current_install_dir() -> PathBuf {
+    #[cfg(target_os = "linux")]
+    if let Ok(appimage) = std::env::var("APPIMAGE") {
+        let p = PathBuf::from(appimage.trim());
+        if let Some(parent) = p.parent() {
+            if parent.is_dir() {
+                return parent.to_path_buf();
+            }
+        }
+    }
     if let Ok(exe) = std::env::current_exe() {
         if let Some(parent) = exe.parent() {
             return parent.to_path_buf();
@@ -109,6 +118,10 @@ fn platform_tag() -> &'static str {
     #[cfg(target_os = "macos")]
     {
         "macos"
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
+    {
+        "unknown"
     }
 }
 
@@ -240,28 +253,49 @@ pub async fn granite_studio_run_update(
 
     #[cfg(target_os = "windows")]
     {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NEW_CONSOLE: u32 = 0x00000010;
+
         let local_script = install_dir.join("update-granite.ps1");
         let script_path = if local_script.is_file() {
             local_script
         } else {
-            // Download fresh updater script to %TEMP% so it always works even on older installs
             let client = build_http_client(token.as_deref())?;
             let raw_url = format!(
                 "https://raw.githubusercontent.com/{GRANITE_REPO}/main/scripts/update-granite.ps1"
             );
-            let content = client
+            let resp = client
                 .get(&raw_url)
                 .send()
                 .await
-                .map_err(|e| format!("Failed to fetch Windows updater script: {e}"))?
+                .map_err(|e| format!("Failed to fetch Windows updater script: {e}"))?;
+            if !resp.status().is_success() {
+                return Err(format!(
+                    "Failed to download Windows updater script (HTTP {}).",
+                    resp.status()
+                ));
+            }
+            let content = resp
                 .text()
                 .await
                 .map_err(|e| format!("Failed to read Windows updater script: {e}"))?;
-            let tmp_script = std::env::temp_dir().join("granite-studio-updater.ps1");
+            if content.trim().is_empty() || content.trim_start().starts_with('<') {
+                return Err("Downloaded Windows updater script appears invalid.".to_string());
+            }
+            let cache_dir = dirs::cache_dir()
+                .unwrap_or_else(std::env::temp_dir)
+                .join("granite-updater");
+            let _ = std::fs::create_dir_all(&cache_dir);
+            let tmp_script = cache_dir.join(format!("update-{}.ps1", std::process::id()));
             std::fs::write(&tmp_script, content)
                 .map_err(|e| format!("Failed to write temporary updater script: {e}"))?;
             tmp_script
         };
+
+        let clean_install_dir = install_dir
+            .to_string_lossy()
+            .trim_end_matches(['\\', '/'])
+            .to_string();
 
         let mut args: Vec<String> = vec![
             "-NoProfile".into(),
@@ -270,18 +304,18 @@ pub async fn granite_studio_run_update(
             "-File".into(),
             script_path.to_string_lossy().to_string(),
             "-InstallDir".into(),
-            install_dir.to_string_lossy().to_string(),
+            clean_install_dir,
             "-Relaunch".into(),
         ];
         if force_flag {
             args.push("-Force".into());
         }
 
-        // Launch in a visible PowerShell window so the user sees live progress & errors
-        let mut cmd = Command::new("cmd.exe");
-        cmd.args(["/C", "start", "Granite Studio Updater", "powershell.exe"]);
-        cmd.args(&args);
-        cmd.spawn()
+        // Launch powershell.exe directly in a new console window (no cmd.exe metacharacter parsing)
+        Command::new("powershell.exe")
+            .args(&args)
+            .creation_flags(CREATE_NEW_CONSOLE)
+            .spawn()
             .map_err(|e| format!("Failed to launch Windows updater: {e}"))?;
 
         let app_clone = app.clone();
@@ -292,8 +326,19 @@ pub async fn granite_studio_run_update(
         return Ok("Updater launched. Granite will close and relaunch automatically.".into());
     }
 
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "linux")]
     {
+        use std::os::unix::fs::PermissionsExt;
+        use std::process::Stdio;
+
+        let cache_dir = dirs::cache_dir()
+            .or_else(dirs::home_dir)
+            .unwrap_or_else(std::env::temp_dir)
+            .join("granite-updater");
+        std::fs::create_dir_all(&cache_dir)
+            .map_err(|e| format!("Failed to create updater cache dir: {e}"))?;
+        let _ = std::fs::set_permissions(&cache_dir, std::fs::Permissions::from_mode(0o700));
+
         let local_script = install_dir.join("update-granite.sh");
         let script_path = if local_script.is_file() {
             local_script
@@ -302,40 +347,45 @@ pub async fn granite_studio_run_update(
             let raw_url = format!(
                 "https://raw.githubusercontent.com/{GRANITE_REPO}/main/scripts/update-granite.sh"
             );
-            let content = client
+            let resp = client
                 .get(&raw_url)
                 .send()
                 .await
-                .map_err(|e| format!("Failed to fetch Linux updater script: {e}"))?
+                .map_err(|e| format!("Failed to fetch Linux updater script: {e}"))?;
+            if !resp.status().is_success() {
+                return Err(format!(
+                    "Failed to download Linux updater script (HTTP {}).",
+                    resp.status()
+                ));
+            }
+            let content = resp
                 .text()
                 .await
                 .map_err(|e| format!("Failed to read Linux updater script: {e}"))?;
-            let tmp_script = std::env::temp_dir().join("granite-studio-updater.sh");
+            if !content.trim_start().starts_with("#!") {
+                return Err("Downloaded Linux updater script appears invalid.".to_string());
+            }
+            let tmp_script = cache_dir.join(format!("update-{}.sh", std::process::id()));
             std::fs::write(&tmp_script, content)
                 .map_err(|e| format!("Failed to write temporary updater script: {e}"))?;
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                let _ = std::fs::set_permissions(
-                    &tmp_script,
-                    std::fs::Permissions::from_mode(0o755),
-                );
-            }
+            let _ = std::fs::set_permissions(&tmp_script, std::fs::Permissions::from_mode(0o700));
             tmp_script
         };
 
         let mut script_args = vec![
             script_path.to_string_lossy().to_string(),
+            "--install-dir".to_string(),
+            install_dir.to_string_lossy().to_string(),
             "--relaunch".to_string(),
         ];
         if force_flag {
             script_args.push("--force".to_string());
         }
 
-        // Spawn detached bash process logging to /tmp/granite-update.log
-        let log_file = std::fs::File::create("/tmp/granite-update.log").ok();
+        let log_path = cache_dir.join("granite-update.log");
+        let log_file = std::fs::File::create(&log_path).ok();
         let mut cmd = Command::new("bash");
-        cmd.args(&script_args);
+        cmd.args(&script_args).stdin(Stdio::null());
         if let Some(f) = log_file {
             if let Ok(f2) = f.try_clone() {
                 cmd.stdout(f).stderr(f2);
@@ -349,6 +399,15 @@ pub async fn granite_studio_run_update(
             tokio::time::sleep(std::time::Duration::from_millis(700)).await;
             app_clone.exit(0);
         });
-        Ok("Updater launched (log: /tmp/granite-update.log). Granite will restart automatically.".into())
+        return Ok(format!(
+            "Updater launched (log: {}). Granite will restart automatically.",
+            log_path.display()
+        ));
+    }
+
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
+    {
+        let _ = (app, install_dir, force_flag, token);
+        Err("In-app Granite Studio updater is currently supported on Windows and Linux.".to_string())
     }
 }

@@ -316,6 +316,7 @@ class TestDaemonOrchestrationLifecycle(unittest.TestCase):
                     max_concurrency=3,
                     test_cmd=f'"{sys.executable}" -c "import engine; assert engine.RESULT == 42"',
                     restore_original_leader=True,
+                    team_mode=True,
                 )
                 pid = proj["id"]
 

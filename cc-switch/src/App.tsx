@@ -260,10 +260,10 @@ function App() {
   const [orchNewProjectNonce, setOrchNewProjectNonce] = useState(0);
   const [orchInitialGoal, setOrchInitialGoal] = useState("");
   const [settingsSection, setSettingsSection] =
-    useState<SettingsSection>("aiSetup");
+    useState<SettingsSection>("general");
   const [appConfigScrollTarget, setAppConfigScrollTarget] = useState<AppId>();
   // 进设置前停留的页面：设置目录里的「← 返回」回到这里
-  const settingsReturnViewRef = useRef<View>("providers");
+  const settingsReturnViewRef = useRef<View>("projects");
   const [openclawConfigTab, setOpenclawConfigTab] =
     useState<OpenClawConfigTab>("env");
   const [promptsApp, setPromptsApp] = useState<AppId>(() =>
@@ -978,7 +978,7 @@ function App() {
   };
 
   const openSettings = (
-    section: SettingsSection = "aiSetup",
+    section: SettingsSection = "general",
     appConfigTarget?: AppId,
   ) => {
     if (managementBusyRef.current) return;
@@ -1007,7 +1007,7 @@ function App() {
 
   const openPage = (page: GlobalPage | "settings") => {
     if (page === "settings") {
-      openSettings("aiSetup");
+      openSettings("general");
       return;
     }
     if (managementBusyRef.current) return;

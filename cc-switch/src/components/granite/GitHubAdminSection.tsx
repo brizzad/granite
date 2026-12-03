@@ -136,6 +136,11 @@ export function GitHubAdminSection({
 
   useEffect(() => {
     void loadGitHubData();
+    const onAuthChanged = () => void loadGitHubData();
+    window.addEventListener("granite:github-auth-changed", onAuthChanged);
+    return () => {
+      window.removeEventListener("granite:github-auth-changed", onAuthChanged);
+    };
   }, [loadGitHubData]);
 
   useEffect(() => {
@@ -159,6 +164,7 @@ export function GitHubAdminSection({
           `Automatically joined: ${state.accepted_invites.join(", ")}!`,
         );
       }
+      window.dispatchEvent(new CustomEvent("granite:github-auth-changed"));
       await loadGitHubData();
     } catch (e) {
       toast.error(e instanceof Error ? e.message : String(e));
@@ -168,12 +174,21 @@ export function GitHubAdminSection({
   };
 
   const handleSignOut = async () => {
-    await githubTeamApi.signOut();
-    setAuth(null);
-    setPrs([]);
-    setCollaborators([]);
-    toast.info("Signed out of GitHub.");
-    await loadGitHubData();
+    setBusy("Signing out of GitHub…");
+    try {
+      await githubTeamApi.signOut();
+      setAuth(null);
+      setPrs([]);
+      setCollaborators([]);
+      setAiChat([]);
+      toast.info("Signed out of GitHub.");
+      window.dispatchEvent(new CustomEvent("granite:github-auth-changed"));
+      await loadGitHubData();
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(null);
+    }
   };
 
   const handleClonePrivateGameRepo = async () => {

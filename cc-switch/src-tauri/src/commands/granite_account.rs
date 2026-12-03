@@ -232,6 +232,8 @@ fn gh_client(token: Option<&str>) -> Result<reqwest::Client, String> {
     }
     reqwest::Client::builder()
         .default_headers(headers)
+        .connect_timeout(std::time::Duration::from_secs(10))
+        .timeout(std::time::Duration::from_secs(20))
         .build()
         .map_err(|e| format!("Failed to create HTTP client: {e}"))
 }
@@ -466,27 +468,41 @@ pub async fn granite_permissions_save(
     let auth = load_gh_auth_lite()?
         .ok_or_else(|| "Sign in with GitHub first.".to_string())?;
     let rp = Path::new(repo_path.trim());
+    if repo_path.trim().is_empty() || !rp.is_dir() {
+        return Err("Select a valid project repository folder first.".to_string());
+    }
     let (is_owner, _, caller_perms) = resolve_effective_permissions(&auth.login, Some(rp));
     if !is_owner && !caller_perms.can_manage_permissions {
         return Err("Only brizzad (or an authorized admin) can modify team permissions.".to_string());
     }
 
-    // Always protect brizzad's full owner permissions
-    config.owner_login = OWNER_LOGIN.to_string();
-    let owner_key = OWNER_LOGIN.to_lowercase();
-    if let Some(own) = config.members.get_mut(&owner_key) {
-        own.role = "owner".to_string();
-        own.permissions = GranitePermissions::owner_all();
-    }
-    for (k, m) in config.members.iter_mut() {
-        if k != &owner_key {
+    // Normalize all member keys to lowercase and always protect owner's full permissions
+    let owner_login = if config.owner_login.trim().is_empty() {
+        OWNER_LOGIN.to_string()
+    } else {
+        config.owner_login.trim().to_string()
+    };
+    config.owner_login = owner_login.clone();
+    let owner_key = owner_login.to_lowercase();
+    let mut normalized: HashMap<String, GraniteMemberPermissions> = HashMap::new();
+    for (k, mut m) in config.members.into_iter() {
+        let low = k.trim().to_lowercase();
+        if low.is_empty() {
+            continue;
+        }
+        if low == owner_key {
+            m.role = "owner".to_string();
+            m.permissions = GranitePermissions::owner_all();
+        } else {
             m.role = if m.permissions.can_manage_permissions {
                 "admin".to_string()
             } else {
                 "teammate".to_string()
             };
         }
+        normalized.insert(low, m);
     }
+    config.members = normalized;
 
     let granite_dir = rp.join(".granite");
     std::fs::create_dir_all(&granite_dir)
@@ -495,26 +511,37 @@ pub async fn granite_permissions_save(
     let perm_path = granite_dir.join("team-permissions.json");
     let json = serde_json::to_string_pretty(&config)
         .map_err(|e| format!("Failed to serialize team permissions: {e}"))?;
-    std::fs::write(&perm_path, json)
+    let tmp_perm = granite_dir.join(format!(".team-permissions.{}.tmp", std::process::id()));
+    std::fs::write(&tmp_perm, &json)
         .map_err(|e| format!("Failed to write .granite/team-permissions.json: {e}"))?;
+    std::fs::rename(&tmp_perm, &perm_path)
+        .map_err(|e| format!("Failed to save .granite/team-permissions.json: {e}"))?;
 
     // Also sync `member_allowed_paths` into `.granite/team-policy.json` if it exists
     let policy_path = granite_dir.join("team-policy.json");
     if policy_path.is_file() {
         if let Ok(raw) = std::fs::read_to_string(&policy_path) {
             if let Ok(mut policy_val) = serde_json::from_str::<serde_json::Value>(&raw) {
-                let mut map = serde_json::Map::new();
-                for (k, m) in &config.members {
-                    if !m.permissions.allowed_paths.is_empty() {
-                        map.insert(
-                            k.clone(),
-                            serde_json::json!(m.permissions.allowed_paths),
-                        );
+                if let Some(obj) = policy_val.as_object_mut() {
+                    let mut map = serde_json::Map::new();
+                    for (k, m) in &config.members {
+                        if !m.permissions.allowed_paths.is_empty() {
+                            map.insert(
+                                k.clone(),
+                                serde_json::json!(m.permissions.allowed_paths),
+                            );
+                        }
                     }
-                }
-                policy_val["member_allowed_paths"] = serde_json::Value::Object(map);
-                if let Ok(updated) = serde_json::to_string_pretty(&policy_val) {
-                    let _ = std::fs::write(&policy_path, updated);
+                    obj.insert(
+                        "member_allowed_paths".to_string(),
+                        serde_json::Value::Object(map),
+                    );
+                    if let Ok(updated) = serde_json::to_string_pretty(&policy_val) {
+                        let tmp_pol = granite_dir.join(format!(".team-policy.{}.tmp", std::process::id()));
+                        if std::fs::write(&tmp_pol, updated).is_ok() {
+                            let _ = std::fs::rename(&tmp_pol, &policy_path);
+                        }
+                    }
                 }
             }
         }
@@ -522,9 +549,34 @@ pub async fn granite_permissions_save(
 
     if push_to_github {
         let rp_str = repo_path.trim();
-        let _ = run_git(rp_str, &["add", ".granite/team-permissions.json", ".granite/team-policy.json"]).await;
-        let _ = run_git(rp_str, &["commit", "-m", "chore(granite): update team permissions"]).await;
-        let (ok, _, err) = run_git(rp_str, &["push"]).await?;
+        let mut add_args = vec!["add", ".granite/team-permissions.json"];
+        if policy_path.is_file() {
+            add_args.push(".granite/team-policy.json");
+        }
+        let (add_ok, _, add_err) = run_git(rp_str, &add_args).await?;
+        if !add_ok {
+            return Ok(format!(
+                "Saved .granite/team-permissions.json locally (push warning: git add failed: {})",
+                add_err.trim()
+            ));
+        }
+        let (clean, _, _) = run_git(rp_str, &["diff", "--cached", "--quiet"]).await?;
+        if !clean {
+            let (c_ok, _, c_err) =
+                run_git(rp_str, &["commit", "-m", "chore(granite): update team permissions"]).await?;
+            if !c_ok {
+                return Ok(format!(
+                    "Saved .granite/team-permissions.json locally (push warning: git commit failed: {})",
+                    c_err.trim()
+                ));
+            }
+        }
+        let (b_ok, branch_raw, _) = run_git(rp_str, &["rev-parse", "--abbrev-ref", "HEAD"]).await?;
+        let branch = branch_raw.trim();
+        if !b_ok || branch.is_empty() || branch == "HEAD" {
+            return Ok("Saved .granite/team-permissions.json locally (push warning: detached HEAD)".to_string());
+        }
+        let (ok, _, err) = run_git(rp_str, &["push", "-u", "origin", branch]).await?;
         if !ok {
             return Ok(format!(
                 "Saved .granite/team-permissions.json locally (push warning: {})",
@@ -542,8 +594,11 @@ pub async fn granite_lookup_github_user(
     username: String,
 ) -> Result<GraniteMemberPermissions, String> {
     let clean = username.trim().trim_start_matches('@');
-    if clean.is_empty() {
-        return Err("Enter a GitHub username.".to_string());
+    if clean.is_empty()
+        || clean.len() > 39
+        || !clean.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+    {
+        return Err("Enter a valid GitHub username.".to_string());
     }
     let token = load_gh_auth_lite()?.map(|a| a.token);
     let client = gh_client(token.as_deref())?;

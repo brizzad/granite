@@ -40,15 +40,30 @@ if (-not (Test-Path -LiteralPath $GodotSharpApi)) {
     exit 1
 }
 
-# Ensure .NET 8+ SDK is available for C# builds
-$hasDotnet8 = $false
-if (Get-Command dotnet -ErrorAction SilentlyContinue) {
-    try {
-        $sdks = & dotnet --list-sdks 2>$null
-        if ($sdks -match "^(8|9|10)\.") { $hasDotnet8 = $true }
-    } catch {}
+function Test-Dotnet8Sdk {
+    if (Get-Command dotnet -ErrorAction SilentlyContinue) {
+        try {
+            $sdks = & dotnet --list-sdks 2>$null
+            if ($sdks -match "^(8|9|10)\.") { return $true }
+        } catch {}
+    }
+    return $false
 }
 
+function Format-StartProcessArgs {
+    param([string[]]$Items)
+    $quoted = foreach ($item in $Items) {
+        if ($item -match '[\s"]') {
+            '"' + ($item -replace '"', '\"') + '"'
+        } else {
+            $item
+        }
+    }
+    return ($quoted -join ' ')
+}
+
+# Ensure .NET 8+ SDK is available for C# builds
+$hasDotnet8 = Test-Dotnet8Sdk
 if (-not $hasDotnet8) {
     Write-Host ""
     Write-Host "[WARNING] .NET 8+ SDK not detected. Godot 4.4 C# requires .NET 8 SDK." -ForegroundColor Yellow
@@ -58,6 +73,7 @@ if (-not $hasDotnet8) {
         $machinePath = [Environment]::GetEnvironmentVariable("Path", "Machine")
         $userPath = [Environment]::GetEnvironmentVariable("Path", "User")
         $env:PATH = (@($machinePath, $userPath) | Where-Object { $_ }) -join ';'
+        $hasDotnet8 = Test-Dotnet8Sdk
     } else {
         Write-Host "Install .NET 8 SDK from https://dotnet.microsoft.com/download/dotnet/8.0" -ForegroundColor Yellow
     }
@@ -83,6 +99,21 @@ if (-not $targetProject) {
 
 $argsList = New-Object System.Collections.Generic.List[string]
 if ($targetProject) {
+    # Pre-build C# assembly on fresh clones so Godot 4.4 does not spam missing-C#-script errors on first open
+    $csproj = Get-ChildItem -LiteralPath $targetProject -Filter "*.csproj" -File -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($csproj -and $hasDotnet8) {
+        $dllName = [IO.Path]::GetFileNameWithoutExtension($csproj.Name) + ".dll"
+        $builtDll = Join-Path $targetProject ".godot\mono\temp\bin\Debug\$dllName"
+        if (-not (Test-Path -LiteralPath $builtDll)) {
+            Write-Host "[Godot Granite] Running initial C# build (prevents first-open script errors)..." -ForegroundColor Cyan
+            Push-Location -LiteralPath $targetProject
+            try {
+                & dotnet build $csproj.Name --nologo -v minimal
+            } finally {
+                Pop-Location
+            }
+        }
+    }
     $argsList.Add("--path")
     $argsList.Add($targetProject)
     $argsList.Add("--editor")
@@ -103,9 +134,11 @@ if ($Console -and (Test-Path -LiteralPath $GodotConsoleExe)) {
 }
 
 try {
-    $proc = Start-Process -FilePath $GodotExe -ArgumentList $argsList -WorkingDirectory $GodotDir -PassThru
+    $argStr = Format-StartProcessArgs -Items ($argsList.ToArray())
+    $proc = Start-Process -FilePath $GodotExe -ArgumentList $argStr -WorkingDirectory $GodotDir -PassThru
+    $null = $proc.Handle
     Start-Sleep -Seconds 3
-    if ($proc.HasExited -and $proc.ExitCode -ne 0) {
+    if ($proc.HasExited -and $null -ne $proc.ExitCode -and $proc.ExitCode -ne 0) {
         Write-Host ""
         Write-Host "[WARNING] Godot Granite exited early (code $($proc.ExitCode))." -ForegroundColor Yellow
         if (-not $OpenGL) {
@@ -114,7 +147,9 @@ try {
             foreach ($a in $argsList) { $glArgs.Add($a) }
             $glArgs.Add("--rendering-driver")
             $glArgs.Add("opengl3")
-            $proc2 = Start-Process -FilePath $GodotExe -ArgumentList $glArgs -WorkingDirectory $GodotDir -PassThru
+            $glArgStr = Format-StartProcessArgs -Items ($glArgs.ToArray())
+            $proc2 = Start-Process -FilePath $GodotExe -ArgumentList $glArgStr -WorkingDirectory $GodotDir -PassThru
+            $null = $proc2.Handle
             Start-Sleep -Seconds 3
             if (-not $proc2.HasExited) {
                 Write-Host "[Godot Granite] Launched successfully with OpenGL3!" -ForegroundColor Green

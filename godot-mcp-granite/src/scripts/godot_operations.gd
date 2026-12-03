@@ -806,12 +806,6 @@ func export_mesh_library(params):
             if debug_mode and not collision_added:
                 print("No collision shape found for mesh: " + child.name)
             
-            # Add preview if available
-            if mesh_instance.mesh:
-                mesh_library.set_item_preview(item_id, mesh_instance.mesh)
-                if debug_mode:
-                    print("Added preview for mesh: " + child.name)
-            
             item_id += 1
         elif debug_mode:
             print("Node " + child.name + " has no valid mesh")
@@ -962,12 +956,14 @@ func get_uid(params):
 func resave_resources(params):
     print("Resaving all resources to update UID references...")
     
-    # Get project path if provided
+    # Always scan inside res:// (ignore OS filesystem paths mistakenly passed as project_path)
     var project_path = "res://"
     if params.has("project_path"):
-        project_path = params.project_path
-        if not project_path.begins_with("res://"):
-            project_path = "res://" + project_path
+        var raw_pp = str(params.project_path).strip_edges()
+        if raw_pp.begins_with("res://"):
+            project_path = raw_pp
+        elif raw_pp != "" and not raw_pp.begins_with("/") and not (raw_pp.length() >= 2 and raw_pp[1] == ":"):
+            project_path = "res://" + raw_pp
         if not project_path.ends_with("/"):
             project_path += "/"
     

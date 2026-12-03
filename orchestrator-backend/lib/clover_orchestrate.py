@@ -433,11 +433,14 @@ class OrchestrationDaemon:
         restore_original_leader: bool | None = None,
         test_cmd: str | None = None,
         allow_dirty: bool = False,
+        team_mode: bool | None = None,
         leader_slice: dict[str, Any] | None = None,
         initial_tasks: list[dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
         repo_root = ogit.repo_root(repo_path)
         cfg = ostore.load_config(repo_root)
+        if team_mode is not None:
+            cfg["team_mode"] = bool(team_mode)
         if priority:
             cfg["priority"] = [ostore.parse_candidate(p) for p in priority]
         if autonomy:

@@ -17,6 +17,7 @@ import {
   type McpCategory,
 } from "@/config/mcpCatalog";
 import { mcpApi } from "@/lib/api/mcp";
+import { settingsApi } from "@/lib/api/settings";
 import {
   discordBridgeApi,
   type GraniteMcpInfo,
@@ -190,6 +191,12 @@ export function McpBrowserPanel() {
 
   const handleConfirmInstall = async () => {
     if (!configuring) return;
+    if (!Object.values(selectedApps).some(Boolean)) {
+      toast.error(
+        "Toggle ON at least one AI app you have installed before installing.",
+      );
+      return;
+    }
     for (const p of configuring.envPrompts ?? []) {
       if (p.required && !envValues[p.key]?.trim()) {
         toast.error(`${p.label} is required.`);
@@ -354,15 +361,22 @@ export function McpBrowserPanel() {
                   </div>
 
                   <div className="flex items-center justify-between gap-2 pt-2 border-t border-border/60">
-                    <a
-                      href={item.homepage}
-                      target="_blank"
-                      rel="noreferrer"
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void settingsApi
+                          .openExternal(item.homepage)
+                          .catch((e) =>
+                            toast.error(
+                              e instanceof Error ? e.message : String(e),
+                            ),
+                          )
+                      }
                       className="inline-flex items-center gap-1 text-xs text-fg-3 hover:text-fg-1"
                     >
                       <ExternalLink className="h-3 w-3" />
                       <span>Docs</span>
-                    </a>
+                    </button>
 
                     <div className="flex items-center gap-1.5">
                       {isInstalled ? (

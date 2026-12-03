@@ -81,6 +81,41 @@ class TestDiscordAuthority(unittest.TestCase):
 
 
 class TestGraniteNotes(unittest.TestCase):
+    def setUp(self) -> None:
+        import os
+        import tempfile
+        from unittest import mock
+
+        self._tmp_cfg = tempfile.TemporaryDirectory()
+        self._env_patch = mock.patch.dict(
+            os.environ,
+            {
+                "GRANITE_DISCORD_CONFIG": str(Path(self._tmp_cfg.name) / "discord.json"),
+                "GRANITE_DISCORD_BOT_TOKEN": "",
+                "GRANITE_DISCORD_AI_CHANNEL_ID": "",
+                "GRANITE_DISCORD_TEAM_CHANNEL_ID": "",
+            },
+        )
+        self._gh_patch = mock.patch.object(
+            gm,
+            "_github_auth_path",
+            return_value=Path(self._tmp_cfg.name) / "github-auth.json",
+        )
+        self._post_patch = mock.patch.object(
+            gm,
+            "_post_discord_message",
+            side_effect=gm.ToolError("Discord disabled in unit tests"),
+        )
+        self._env_patch.start()
+        self._gh_patch.start()
+        self._post_patch.start()
+
+    def tearDown(self) -> None:
+        self._post_patch.stop()
+        self._gh_patch.stop()
+        self._env_patch.stop()
+        self._tmp_cfg.cleanup()
+
     def test_add_list_and_resolve_note(self) -> None:
         import json
         import tempfile
@@ -97,7 +132,9 @@ class TestGraniteNotes(unittest.TestCase):
                 )
             )
             self.assertTrue(added["created"])
+            self.assertFalse(added["discord_posted"])
             note_id = added["note"]["id"]
+            self.assertEqual(added["note"]["number"], 1)
 
             listed = json.loads(gm.tool_granite_list_notes({"repo_path": tmp}))
             self.assertEqual(listed["open_count"], 1)
@@ -116,6 +153,20 @@ class TestGraniteNotes(unittest.TestCase):
             self.assertTrue(resolved["updated"])
             self.assertTrue(resolved["note"]["resolved"])
 
+            # Reopen using #1 shorthand
+            reopened = json.loads(
+                gm.tool_granite_resolve_note(
+                    {
+                        "repo_path": tmp,
+                        "note_id": "#1",
+                        "resolved": False,
+                    }
+                )
+            )
+            self.assertFalse(reopened["note"]["resolved"])
+
+            # Resolve again using #1
+            gm.tool_granite_resolve_note({"repo_path": tmp, "note_id": "#1", "resolved": True})
             listed_after = json.loads(gm.tool_granite_list_notes({"repo_path": tmp}))
             self.assertEqual(listed_after["open_count"], 0)
             self.assertEqual(listed_after["total_count"], 1)
@@ -149,6 +200,20 @@ class TestGraniteNotes(unittest.TestCase):
             self.assertEqual(len(multi["note"]["context_items"]), 2)
             self.assertIn("swamp_boss.glb", multi["note"]["target"])
             self.assertIn("swamp_fog.gdshader", multi["note"]["target"])
+
+    def test_corrupt_notes_refuses_overwrite_and_invalid_repo_rejected(self) -> None:
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / ".granite" / "notes.json"
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text("{corrupt json", encoding="utf-8")
+            with self.assertRaises(gm.ToolError):
+                gm.tool_granite_add_note({"repo_path": tmp, "note": "Should not wipe"})
+            self.assertEqual(p.read_text(encoding="utf-8"), "{corrupt json")
+
+        with self.assertRaises(gm.ToolError):
+            gm.tool_granite_github_summary({"game_repo": "../bad/repo"})
 
 
 if __name__ == "__main__":

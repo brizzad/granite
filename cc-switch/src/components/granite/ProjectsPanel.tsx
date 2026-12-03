@@ -138,7 +138,9 @@ export function ProjectsPanel({ onNavigate }: ProjectsPanelProps) {
       providers &&
         (providers as Record<string, unknown>)[GRANITE_NVIDIA_PROVIDER_ID],
     );
-    const cliRow = doctor?.agents?.find((a) => a.agent === "opencode");
+    const cliRow = Array.isArray(doctor)
+      ? doctor.find((a) => a.agent === "opencode")
+      : undefined;
     const cliInstalled = cliRow ? Boolean(cliRow.installed) : null;
     setOpencodeCliInstalled(cliInstalled);
     const ready = userConnected && hasProvider && cliInstalled !== false;
@@ -146,6 +148,7 @@ export function ProjectsPanel({ onNavigate }: ProjectsPanelProps) {
     if (!hasProvider && userConnected) {
       localStorage.removeItem(OPENCODE_CONNECTED_KEY);
     }
+    return ready;
   }, []);
 
   const handleConnectOpencode = async (e: React.FormEvent) => {
@@ -164,8 +167,12 @@ export function ProjectsPanel({ onNavigate }: ProjectsPanelProps) {
       }
       localStorage.setItem(OPENCODE_CONNECTED_KEY, "1");
       setNvidiaKeyInput("");
-      await checkOpencodeStatus();
-      toast.success("OpenCode connected (NVIDIA GLM-5.3-Flash)! You can now prompt the AI.");
+      const ready = await checkOpencodeStatus();
+      if (ready) {
+        toast.success("OpenCode connected (NVIDIA GLM-5.3-Flash)! You can now prompt the AI.");
+      } else {
+        toast.warning("NVIDIA key saved, but OpenCode CLI was not detected on PATH yet. Run `npm install -g opencode-ai` or relaunch via Launch Granite.bat.");
+      }
     } catch (err) {
       toast.error(err instanceof Error ? err.message : String(err));
     } finally {
@@ -196,6 +203,8 @@ export function ProjectsPanel({ onNavigate }: ProjectsPanelProps) {
         .listAiChat(proj.githubRepo, 8)
         .catch(() => []);
       setRecentChat(chat);
+    } else {
+      setRecentChat([]);
     }
 
     if (proj.localPath.trim()) {
@@ -257,7 +266,7 @@ export function ProjectsPanel({ onNavigate }: ProjectsPanelProps) {
     const sep = parent.includes("\\") ? "\\" : "/";
     const target = `${parent.replace(/[\\/]+$/, "")}${sep}${repoName}`;
 
-    setBusy(`Cloning ${proj.githubRepo} & configuring Godot MCPs…`);
+    setBusy(`Cloning ${proj.githubRepo}…`);
     try {
       if (auth?.signed_in) {
         await githubTeamApi.cloneGameRepo(proj.githubRepo, target);
@@ -268,14 +277,7 @@ export function ProjectsPanel({ onNavigate }: ProjectsPanelProps) {
         );
       }
       updateProjectPath(proj.id, target);
-      const preset = GRANITE_STACK_PRESETS[0];
-      if (preset) {
-        await applyGranitePreset(preset, { skipOrchConfig: true }).catch(
-          () => undefined,
-        );
-      }
-      toast.success(`${proj.name} is cloned and ready to vibecode!`);
-      await loadContext({ ...proj, localPath: target });
+      toast.success(`${proj.name} cloned! Use AI Link -> Launch AI to open your AI in this folder.`);
     } catch (e) {
       toast.error(e instanceof Error ? e.message : String(e));
     } finally {

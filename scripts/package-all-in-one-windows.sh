@@ -64,7 +64,8 @@ mkdir -p \
   "$OUT_DIR/godot-granite" \
   "$OUT_DIR/godot-mcp-granite" \
   "$OUT_DIR/orchestrator-backend/lib" \
-  "$OUT_DIR/orchestrator-backend/mcp"
+  "$OUT_DIR/orchestrator-backend/mcp" \
+  "$OUT_DIR/scripts"
 
 # 1. Granite Desktop App
 cp "$GRANITE_EXE" "$OUT_DIR/Granite.exe"
@@ -87,34 +88,38 @@ cp "$ROOT_DIR/orchestrator-backend/granite-orch.py" "$OUT_DIR/orchestrator-backe
 cp "$ROOT_DIR/orchestrator-backend/lib/"*.py "$OUT_DIR/orchestrator-backend/lib/"
 cp "$ROOT_DIR/orchestrator-backend/mcp/"*.py "$OUT_DIR/orchestrator-backend/mcp/"
 
-# 5. Bulletproof PowerShell launchers & 1-command updater + zero-bug 3-line .bat wrappers
+# 5. Bulletproof PowerShell launchers, Discord bot responder & 1-command updater + zero-bug 3-line .bat wrappers
 #    (No cmd.exe for/if parenthesis bugs, automatic OpenGL3 fallback & console diagnostics for Godot)
 cp "$ROOT_DIR/scripts/launch-granite.ps1" "$OUT_DIR/launch-granite.ps1"
 cp "$ROOT_DIR/scripts/launch-godot.ps1" "$OUT_DIR/launch-godot.ps1"
 cp "$ROOT_DIR/scripts/update-granite.ps1" "$OUT_DIR/update-granite.ps1"
+if [ -f "$ROOT_DIR/scripts/granite-discord-bot.py" ]; then
+  cp "$ROOT_DIR/scripts/granite-discord-bot.py" "$OUT_DIR/scripts/granite-discord-bot.py"
+fi
 echo "v${VERSION}" > "$OUT_DIR/version.txt"
+: > "$OUT_DIR/portable.ini"
 
 cat <<'EOF' > "$OUT_DIR/Launch Granite.bat"
 @echo off
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0launch-granite.ps1"
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0launch-granite.ps1" %*
 if errorlevel 1 pause
 EOF
 
 cat <<'EOF' > "$OUT_DIR/Launch Godot Granite.bat"
 @echo off
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0launch-godot.ps1"
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0launch-godot.ps1" %*
 if errorlevel 1 pause
 EOF
 
 cat <<'EOF' > "$OUT_DIR/Update Granite.bat"
 @echo off
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0update-granite.ps1" -InstallDir "%~dp0." -Force
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0update-granite.ps1" -InstallDir "%~dp0." -Force %*
 pause
 EOF
 
 # 7. Verified Step-by-Step Setup Guide (both .md and .txt!)
 cat <<'EOF' > "$OUT_DIR/SETUP-GUIDE-STEP-BY-STEP.md"
-# Granite Studio v2.0.1 — Complete Windows Setup Guide (Step-by-Step)
+# Granite Studio v__VERSION__ — Complete Windows Setup Guide (Step-by-Step)
 
 Everything your team needs to build our Godot 4.4 C# game together is already bundled inside this portable folder:
 - **Granite Desktop App** (`Granite.exe`) — GitHub team sync, Discord AI Mesh, Granite Notes, and 1-click MCP Browser
@@ -127,11 +132,11 @@ Follow these steps in order — every step is verified for Windows 10/11.
 
 ## STEP 1 — Unblock & Extract the ZIP Properly (DO NOT SKIP)
 
-1. Right-click **`Granite-Studio-v2.0.1-All-In-One-Windows.zip`** → click **Properties**.
+1. Right-click **`Granite-Studio-v__VERSION__-All-In-One-Windows.zip`** → click **Properties**.
    - At the bottom of the General tab, if you see an **Unblock** checkbox, check **Unblock** and click **OK**. *(This prevents Windows SmartScreen popups on every file inside!)*
 2. Right-click the `.zip` file again → click **Extract All...**.
 3. Extract to a short local path like **`C:\Granite`** *(avoid running from inside the `.zip` preview, and avoid extracting into OneDrive)*.
-4. Open the extracted folder: **`C:\Granite\Granite-Studio-v2.0.1-All-In-One-Windows`**.
+4. Open the extracted folder: **`C:\Granite\Granite-Studio-v__VERSION__-All-In-One-Windows`**.
 
 ---
 
@@ -210,7 +215,7 @@ When Granite opens for the first time, the **Sign in with GitHub** window appear
 
 ## STEP 6 — Launch the Custom Godot 4.4 C# Game Engine (Granite Edition)
 
-1. Double-click **`Launch Godot (Granite Edition).bat`**.
+1. Double-click **`Launch Godot Granite.bat`**.
    - If `Documents\OurGame\project.godot` already exists, it opens our game project **directly in the editor**.
    - Otherwise, click **Import** → browse to `OurGame\project.godot` → **Import & Edit**.
 2. Wait ~10–15 seconds on first open for the initial C# build (`dotnet build`) to finish.
@@ -247,9 +252,10 @@ Before starting dev work, confirm these 5 quick checks:
 - **AI edited a `.tscn`/`.cs` file on disk and Godot hasn't refreshed it yet:**
   In Godot's **Granite → Git & Notes** tab (or the 3D Viewport **Granite** menu), click **Reload AI Edits**.
 - **Moving the portable folder later:**
-  If you ever move the `Granite-Studio-v2.0.1-All-In-One-Windows` folder to a different drive/path, launch Granite from the new location and click **Discord & AI Link → Connect Any AI (MCP) → Re-sync Granite MCP** so your AI tools update to the new path.
+  If you ever move the `Granite-Studio-v__VERSION__-All-In-One-Windows` folder to a different drive/path, launch Granite from the new location and click **Team Hub → Launch AI → Auto-Link MCP** so your AI tools update to the new path.
 EOF
 
+sed -i "s/__VERSION__/${VERSION}/g" "$OUT_DIR/SETUP-GUIDE-STEP-BY-STEP.md"
 cp "$OUT_DIR/SETUP-GUIDE-STEP-BY-STEP.md" "$OUT_DIR/SETUP-GUIDE-STEP-BY-STEP.txt"
 
 # Convert Windows .bat, .ps1, and .txt files to CRLF (\r\n) so cmd.exe, PowerShell 5.1, and Notepad parse them cleanly

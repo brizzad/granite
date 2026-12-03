@@ -1,4 +1,4 @@
-﻿# Granite Windows Setup Script
+# Granite Windows Setup Script
 # Installs prerequisites for vibecoding our Godot 4 game with OpenCode + NVIDIA GLM-5.3-Flash.
 # Run in PowerShell:
 #   Set-ExecutionPolicy -Scope Process Bypass
@@ -7,7 +7,7 @@
 $ErrorActionPreference = "Stop"
 
 Write-Host ""
-Write-Host "=== Granite Game Studio — Windows Setup ===" -ForegroundColor Cyan
+Write-Host "=== Granite Game Studio - Windows Setup ===" -ForegroundColor Cyan
 Write-Host ""
 
 function Ensure-WingetPackage {

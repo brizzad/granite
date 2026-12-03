@@ -20,8 +20,12 @@ from __future__ import annotations
 import json
 import os
 import re
+import secrets
 import subprocess
 import sys
+import tempfile
+import threading
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -51,6 +55,40 @@ CORE RULES:
 """
 
 srv = mcplib.Server("granite", "2.0.0", instructions=INSTRUCTIONS)
+_NOTES_LOCK = threading.Lock()
+_REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
+_PID_RE = re.compile(r"^[A-Za-z0-9._-]+$")
+
+
+def _safe_int(val: Any, default: int, lo: int = 1, hi: int = 100) -> int:
+    if val is None or isinstance(val, bool):
+        return default
+    try:
+        return max(lo, min(hi, int(val)))
+    except (TypeError, ValueError):
+        return default
+
+
+def _safe_bool(val: Any, default: bool) -> bool:
+    if val is None:
+        return default
+    if isinstance(val, bool):
+        return val
+    if isinstance(val, str):
+        low = val.strip().lower()
+        if low in ("false", "0", "no", "off", ""):
+            return False
+        if low in ("true", "1", "yes", "on"):
+            return True
+    return bool(val)
+
+
+def _is_repo_dir(p: Path) -> bool:
+    return (
+        (p / ".git").exists()
+        or (p / ".granite").is_dir()
+        or (p / "project.godot").is_file()
+    )
 
 
 # ─── Config & Paths ──────────────────────────────────────────────────────────
@@ -84,18 +122,34 @@ def _read_json(path: Path) -> dict[str, Any]:
 
 
 def _resolve_repo_path(repo_path: str | None = None) -> Path | None:
-    candidates = [
-        repo_path,
-        os.environ.get("GRANITE_REPO_PATH"),
-        _read_json(_discord_config_path()).get("default_repo_path"),
-        os.getcwd(),
-    ]
-    for raw in candidates:
-        if not raw or not str(raw).strip():
-            continue
-        p = Path(str(raw).strip()).expanduser()
+    if repo_path and str(repo_path).strip():
+        p = Path(str(repo_path).strip()).expanduser()
         if p.is_dir():
             return p
+
+    for raw in (
+        os.environ.get("GRANITE_REPO_PATH"),
+        _read_json(_discord_config_path()).get("default_repo_path"),
+    ):
+        if raw and str(raw).strip():
+            p = Path(str(raw).strip()).expanduser()
+            if p.is_dir():
+                return p
+
+    cwd = Path.cwd()
+    if cwd.is_dir() and _is_repo_dir(cwd):
+        return cwd
+
+    home = Path.home()
+    for fallback in (
+        home / "Documents" / "OurGame",
+        home / "Documents" / "our-game",
+        home / "OneDrive" / "Documents" / "OurGame",
+        home / "OneDrive" / "Documents" / "our-game",
+    ):
+        if fallback.is_dir() and _is_repo_dir(fallback):
+            return fallback
+
     return None
 
 
@@ -156,26 +210,39 @@ def _discord_request(
         )
     url = f"{DISCORD_API}{path}"
     raw = json.dumps(body).encode("utf-8") if body is not None else None
-    req = urllib.request.Request(
-        url,
-        data=raw,
-        method=method,
-        headers={
-            "Authorization": f"Bot {token}",
-            "User-Agent": USER_AGENT,
-            "Content-Type": "application/json",
-            "Accept": "application/json",
-        },
-    )
-    try:
-        with urllib.request.urlopen(req, timeout=20) as resp:
-            payload = resp.read().decode("utf-8")
-            return json.loads(payload) if payload else {}
-    except urllib.error.HTTPError as exc:
-        detail = exc.read().decode("utf-8", errors="replace")[:400]
-        raise ToolError(f"Discord API error {exc.code}: {detail}") from exc
-    except Exception as exc:
-        raise ToolError(f"Discord request failed: {exc}") from exc
+    headers = {
+        "Authorization": f"Bot {token}",
+        "User-Agent": USER_AGENT,
+        "Content-Type": "application/json",
+        "Accept": "application/json",
+    }
+    for attempt in range(3):
+        req = urllib.request.Request(url, data=raw, method=method, headers=headers)
+        try:
+            with urllib.request.urlopen(req, timeout=20) as resp:
+                payload = resp.read().decode("utf-8", errors="replace")
+                return json.loads(payload) if payload else {}
+        except urllib.error.HTTPError as exc:
+            detail = exc.read().decode("utf-8", errors="replace")[:400]
+            if exc.code == 429 and attempt < 2:
+                retry_after = 1.0
+                try:
+                    parsed = json.loads(detail)
+                    if isinstance(parsed, dict) and parsed.get("retry_after") is not None:
+                        retry_after = float(parsed["retry_after"])
+                except Exception:
+                    hdr = exc.headers.get("Retry-After") if exc.headers else None
+                    if hdr:
+                        try:
+                            retry_after = float(hdr)
+                        except ValueError:
+                            pass
+                time.sleep(max(0.2, min(retry_after, 10.0)))
+                continue
+            raise ToolError(f"Discord API error {exc.code}: {detail}") from exc
+        except Exception as exc:
+            raise ToolError(f"Discord request failed: {exc}") from exc
+    raise ToolError("Discord request failed after rate-limit retries.")
 
 
 def _classify_discord_message(
@@ -294,7 +361,7 @@ def _post_discord_message(cfg: dict[str, Any], channel_kind: str, content: str) 
         bot_token,
         "POST",
         f"/channels/{channel_id}/messages",
-        {"content": trimmed},
+        {"content": trimmed, "allowed_mentions": {"parse": ["users"]}},
     )
     return {
         "posted": True,
@@ -312,7 +379,7 @@ def _notes_file_path(repo_path: Path) -> Path:
     return repo_path / ".granite" / "notes.json"
 
 
-def _load_notes(repo_path: Path | None) -> list[dict[str, Any]]:
+def _load_notes(repo_path: Path | None, strict: bool = False) -> list[dict[str, Any]]:
     if not repo_path:
         return []
     path = _notes_file_path(repo_path)
@@ -321,18 +388,44 @@ def _load_notes(repo_path: Path | None) -> list[dict[str, Any]]:
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
         if isinstance(raw, list):
-            return [n for n in raw if isinstance(n, dict)]
-        if isinstance(raw, dict) and isinstance(raw.get("notes"), list):
-            return [n for n in raw["notes"] if isinstance(n, dict)]
-    except Exception:
-        pass
-    return []
+            notes = [n for n in raw if isinstance(n, dict)]
+        elif isinstance(raw, dict) and isinstance(raw.get("notes"), list):
+            notes = [n for n in raw["notes"] if isinstance(n, dict)]
+        else:
+            if strict:
+                raise ToolError(f"{path} has unexpected JSON structure; refusing to overwrite.")
+            return []
+        next_num = max((int(n.get("number") or 0) for n in notes), default=0)
+        for n in notes:
+            if not n.get("number"):
+                next_num += 1
+                n["number"] = next_num
+        return notes
+    except ToolError:
+        raise
+    except Exception as exc:
+        if strict:
+            raise ToolError(f"Failed to parse {path}: {exc}. Refusing to overwrite existing notes.") from exc
+        return []
 
 
 def _save_notes(repo_path: Path, notes: list[dict[str, Any]]) -> None:
     path = _notes_file_path(repo_path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps({"notes": notes}, indent=2), encoding="utf-8")
+    payload = json.dumps({"notes": notes}, indent=2)
+    fd, tmp_name = tempfile.mkstemp(prefix=".notes.", suffix=".tmp", dir=str(path.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(payload)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp_name, path)
+    except Exception:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
 
 
 # ─── Repo Policy & Git Helpers ───────────────────────────────────────────────
@@ -364,8 +457,17 @@ def _current_member_permissions(repo_path: Path | None) -> dict[str, Any]:
     """Resolve current signed-in user's Granite permissions from `.granite/team-permissions.json`."""
     gh = _read_json(_github_auth_path())
     login = str(gh.get("login") or "").strip().lower()
-    if login == "brizzad":
-        return {"login": "brizzad", "role": "owner", "can_post_ai_chat": True, "can_direct_other_ais": True, "can_edit_protected_files": True}
+    perms_data = _read_json(repo_path / ".granite" / "team-permissions.json") if repo_path else {}
+    owner_login = str(perms_data.get("owner_login") or "brizzad").strip().lower() or "brizzad"
+    if login and login == owner_login:
+        return {
+            "login": login,
+            "role": "owner",
+            "can_post_ai_chat": True,
+            "can_direct_other_ais": True,
+            "can_edit_protected_files": True,
+            "can_push_to_main": True,
+        }
     defaults = {
         "login": login or "teammate",
         "role": "teammate",
@@ -374,13 +476,15 @@ def _current_member_permissions(repo_path: Path | None) -> dict[str, Any]:
         "can_edit_protected_files": False,
         "can_push_to_main": False,
     }
-    if not repo_path:
-        return defaults
-    perms_data = _read_json(repo_path / ".granite" / "team-permissions.json")
     if not perms_data:
         return defaults
-    members = perms_data.get("members") or {}
-    if login and login in members and isinstance(members[login], dict):
+    raw_members = perms_data.get("members") or {}
+    members = {
+        str(k).strip().lower(): v
+        for k, v in raw_members.items()
+        if isinstance(k, str) and isinstance(v, dict)
+    }
+    if login and login in members:
         entry = members[login]
         merged = {**defaults, **(entry.get("permissions") or {})}
         merged["role"] = entry.get("role", "teammate")
@@ -393,11 +497,15 @@ def _run_git(repo_path: Path, args: list[str]) -> tuple[bool, str]:
         kwargs: dict[str, Any] = {}
         if os.name == "nt":
             kwargs["creationflags"] = 0x08000000
+        env = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "LC_ALL": "C"}
         proc = subprocess.run(
             ["git", *args],
             cwd=str(repo_path),
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
+            env=env,
             timeout=15,
             **kwargs,
         )
@@ -442,7 +550,7 @@ def tool_granite_sync(args: dict[str, Any]) -> str:
             messages = _fetch_discord_messages(
                 cfg,
                 channel_kind="ai",
-                limit=int(args.get("limit", 30)),
+                limit=_safe_int(args.get("limit"), 30),
                 after_id=args.get("since_message_id"),
             )
         except ToolError as exc:
@@ -498,7 +606,7 @@ def tool_granite_check_directives(args: dict[str, Any]) -> str:
     messages = _fetch_discord_messages(
         cfg,
         channel_kind="ai",
-        limit=int(args.get("limit", 30)),
+        limit=_safe_int(args.get("limit"), 30),
         after_id=args.get("since_message_id"),
     )
     directives = [m for m in messages if m["authority"] == "owner_directive"]
@@ -540,7 +648,7 @@ def tool_granite_read_ai_chat(args: dict[str, Any]) -> str:
     messages = _fetch_discord_messages(
         cfg,
         channel_kind="ai",
-        limit=int(args.get("limit", 25)),
+        limit=_safe_int(args.get("limit"), 25),
         after_id=args.get("since_message_id"),
     )
     return json.dumps(
@@ -609,6 +717,9 @@ def tool_granite_post_ai_chat(args: dict[str, Any]) -> str:
 )
 def tool_granite_claim_area(args: dict[str, Any]) -> str:
     repo = _resolve_repo_path()
+    perms = _current_member_permissions(repo)
+    if not perms.get("can_post_ai_chat", True):
+        raise ToolError("Permission denied: your Granite account does not have `can_post_ai_chat` enabled.")
     cfg = _load_discord_config(repo)
     area = str(args.get("area") or "").strip()
     if not area:
@@ -639,7 +750,7 @@ def tool_granite_read_team_chat(args: dict[str, Any]) -> str:
     messages = _fetch_discord_messages(
         cfg,
         channel_kind="team",
-        limit=int(args.get("limit", 20)),
+        limit=_safe_int(args.get("limit"), 20),
     )
     return json.dumps(
         {
@@ -698,10 +809,23 @@ def tool_granite_orch_tasks(args: dict[str, Any]) -> str:
     if not orch_script.is_file():
         raise ToolError("granite-orch.py not found alongside granite-mcp.py.")
     pid = str(args.get("project_id") or "").strip()
+    if pid and not _PID_RE.match(pid):
+        raise ToolError("Invalid `project_id` format.")
     cmd = [sys.executable, str(orch_script), "orch"]
     cmd += (["status", pid, "--json"] if pid else ["list", "--json"])
     try:
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+        kwargs: dict[str, Any] = {}
+        if os.name == "nt":
+            kwargs["creationflags"] = 0x08000000
+        proc = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=30,
+            **kwargs,
+        )
         if proc.returncode != 0:
             raise ToolError((proc.stderr or proc.stdout or "orchestrator error").strip()[:500])
         return proc.stdout.strip()
@@ -729,7 +853,7 @@ def tool_granite_orch_tasks(args: dict[str, Any]) -> str:
 def tool_granite_list_notes(args: dict[str, Any]) -> str:
     repo = _resolve_repo_path(args.get("repo_path"))
     notes = _load_notes(repo)
-    include_resolved = bool(args.get("include_resolved", False))
+    include_resolved = _safe_bool(args.get("include_resolved"), False)
     filtered = notes if include_resolved else [n for n in notes if not n.get("resolved")]
     return json.dumps(
         {
@@ -778,6 +902,9 @@ def tool_granite_add_note(args: dict[str, Any]) -> str:
     repo = _resolve_repo_path(args.get("repo_path"))
     if not repo:
         raise ToolError("Could not resolve local repository path. Pass `repo_path` or set it in Granite.")
+    perms = _current_member_permissions(repo)
+    if not perms.get("can_post_ai_chat", True):
+        raise ToolError("Permission denied: your Granite account does not have `can_post_ai_chat` enabled.")
     note_text = str(args.get("note") or "").strip()
     if not note_text:
         raise ToolError("`note` cannot be empty.")
@@ -790,32 +917,36 @@ def tool_granite_add_note(args: dict[str, Any]) -> str:
     kind = str(args.get("target_kind") or ("general" if not context_items else "asset")).strip()
     cfg = _load_discord_config(repo)
     member = _member_label(cfg)
-    now_iso = datetime.now(timezone.utc).isoformat()
-    note_id = f"note-{int(datetime.now(timezone.utc).timestamp() * 1000)}"
-    entry = {
-        "id": note_id,
-        "target": raw_target,
-        "target_kind": kind,
-        "context_items": context_items,
-        "scene_context": str(args.get("scene_context") or "").strip(),
-        "note": note_text,
-        "author": member,
-        "created_at": now_iso,
-        "resolved": False,
-        "resolved_by": None,
-        "resolved_at": None,
-        "resolution_note": None,
-    }
-    notes = _load_notes(repo)
-    notes.append(entry)
-    _save_notes(repo, notes)
+    with _NOTES_LOCK:
+        notes = _load_notes(repo, strict=True)
+        next_num = max((int(n.get("number") or 0) for n in notes), default=0) + 1
+        now_iso = datetime.now(timezone.utc).isoformat()
+        note_id = f"note-{int(datetime.now(timezone.utc).timestamp() * 1000)}-{secrets.token_hex(3)}"
+        entry = {
+            "id": note_id,
+            "number": next_num,
+            "target": raw_target,
+            "target_kind": kind,
+            "context_items": context_items,
+            "scene_context": str(args.get("scene_context") or "").strip(),
+            "note": note_text,
+            "author": member,
+            "created_at": now_iso,
+            "mentions": [],
+            "resolved": False,
+            "resolved_by": None,
+            "resolved_at": None,
+            "resolution_note": None,
+        }
+        notes.append(entry)
+        _save_notes(repo, notes)
 
     discord_posted = False
     try:
         _post_discord_message(
             cfg,
             "notes",
-            f"[NOTE · #{note_id} · @{member}] Target: `{raw_target}` — {note_text}",
+            f"[NOTE #{next_num} · @{member}] Target: `{raw_target}` — {note_text}",
         )
         discord_posted = True
     except ToolError:
@@ -855,45 +986,232 @@ def tool_granite_resolve_note(args: dict[str, Any]) -> str:
     repo = _resolve_repo_path(args.get("repo_path"))
     if not repo:
         raise ToolError("Could not resolve local repository path. Pass `repo_path` or set it in Granite.")
+    perms = _current_member_permissions(repo)
+    if not perms.get("can_post_ai_chat", True):
+        raise ToolError("Permission denied: your Granite account does not have `can_post_ai_chat` enabled.")
     note_id = str(args.get("note_id") or "").strip()
     if not note_id:
         raise ToolError("`note_id` is required.")
-    notes = _load_notes(repo)
-    target_entry = None
-    for item in notes:
-        if str(item.get("id") or "") == note_id:
-            target_entry = item
-            break
-    if target_entry is None:
-        raise ToolError(f"Note `{note_id}` not found in .granite/notes.json.")
-
+    ref_num = note_id.lstrip("#")
     cfg = _load_discord_config(repo)
     member = _member_label(cfg)
     agent = str(args.get("agent_name") or "").strip()
     resolver = f"AI · {member}/{agent}" if agent else f"AI · {member}"
-    resolved = bool(args.get("resolved", True))
+    resolved = _safe_bool(args.get("resolved"), True)
     res_note = str(args.get("resolution_note") or "").strip()
 
-    target_entry["resolved"] = resolved
-    target_entry["resolved_by"] = resolver if resolved else None
-    target_entry["resolved_at"] = datetime.now(timezone.utc).isoformat() if resolved else None
-    target_entry["resolution_note"] = res_note or None
-    _save_notes(repo, notes)
+    with _NOTES_LOCK:
+        notes = _load_notes(repo, strict=True)
+        target_entry = None
+        for item in notes:
+            if str(item.get("id") or "") == note_id or (
+                ref_num.isdigit() and int(item.get("number") or 0) == int(ref_num)
+            ):
+                target_entry = item
+                break
+        if target_entry is None:
+            raise ToolError(f"Note `{note_id}` not found in .granite/notes.json.")
+
+        target_entry["resolved"] = resolved
+        target_entry["resolved_by"] = resolver if resolved else None
+        target_entry["resolved_at"] = datetime.now(timezone.utc).isoformat() if resolved else None
+        target_entry["resolution_note"] = res_note or None
+        _save_notes(repo, notes)
 
     discord_posted = False
     try:
         verb = "NOTE RESOLVED" if resolved else "NOTE REOPENED"
         suffix = f" — {res_note}" if res_note else ""
+        label = target_entry.get("number") or note_id
         _post_discord_message(
             cfg,
             "notes",
-            f"[{verb} · #{note_id} · by {resolver}] Target: `{target_entry.get('target', '')}`{suffix}",
+            f"[{verb} · #{label} · by {resolver}] Target: `{target_entry.get('target', '')}`{suffix}",
         )
         discord_posted = True
     except ToolError:
         discord_posted = False
 
     return json.dumps({"updated": True, "discord_posted": discord_posted, "note": target_entry}, indent=2)
+
+
+@srv.tool(
+    "granite_mention_note",
+    "Ping one or more teammates in Discord referencing a Granite/Godot Note by number (e.g. '5' for /note 5) or note ID.",
+    props={
+        "note_ref": {
+            "type": "string",
+            "description": "Note number (e.g. '5' or '#5') or full note ID.",
+        },
+        "mentions": {
+            "type": "array",
+            "items": {"type": "string"},
+            "description": "List of Discord User IDs (e.g. '634907430245105664') or '@username' handles to ping.",
+        },
+        "message": {
+            "type": "string",
+            "description": "Optional extra message alongside the note.",
+        },
+        "channel": {
+            "type": "string",
+            "description": "'team' (default, #ai-to-team) or 'ai' (#ai-chat).",
+        },
+        "repo_path": {
+            "type": "string",
+            "description": "Optional local path to the project repository.",
+        },
+    },
+    required=["note_ref", "mentions"],
+)
+def tool_granite_mention_note(args: dict[str, Any]) -> str:
+    repo = _resolve_repo_path(args.get("repo_path"))
+    if not repo:
+        raise ToolError("Could not resolve local repository path. Pass `repo_path` or set it in Granite.")
+    perms = _current_member_permissions(repo)
+    if not perms.get("can_post_ai_chat", True):
+        raise ToolError("Permission denied: your Granite account does not have `can_post_ai_chat` enabled.")
+    ref = str(args.get("note_ref") or "").strip().lstrip("#")
+    if not ref:
+        raise ToolError("`note_ref` is required.")
+    raw_mentions = [str(m).strip() for m in (args.get("mentions") or []) if str(m).strip()]
+    if not raw_mentions:
+        raise ToolError("At least one mention is required.")
+
+    # Lookup note before posting so we fail cleanly if it does not exist.
+    notes_snapshot = _load_notes(repo, strict=True)
+    found = next(
+        (
+            item
+            for item in notes_snapshot
+            if str(item.get("id") or "") == ref or (ref.isdigit() and int(item.get("number") or 0) == int(ref))
+        ),
+        None,
+    )
+    if found is None:
+        raise ToolError(f"Note `{ref}` not found in .granite/notes.json.")
+
+    pings = []
+    for m in raw_mentions:
+        digits = m.lstrip("@")
+        if m.startswith("<@") and m.endswith(">"):
+            pings.append(m)
+        elif digits.isdigit():
+            pings.append(f"<@{digits}>")
+        else:
+            pings.append(m if m.startswith("@") else f"@{m}")
+
+    cfg = _load_discord_config(repo)
+    extra = str(args.get("message") or "").strip()
+    extra_part = f"\n> {extra}" if extra else ""
+    ping_prefix = (" ".join(pings) + " ") if pings else ""
+    channel_kind = "ai" if str(args.get("channel") or "team").strip().lower() == "ai" else "team"
+    # Post to Discord FIRST so failed sends never leave phantom mentions in notes.json.
+    res = _post_discord_message(
+        cfg,
+        channel_kind,
+        f"{ping_prefix}**[Note #{found.get('number')}]** `{found.get('target', '')}` — {found.get('note', '')}{extra_part}",
+    )
+
+    with _NOTES_LOCK:
+        notes = _load_notes(repo, strict=True)
+        target_entry = next(
+            (
+                item
+                for item in notes
+                if str(item.get("id") or "") == str(found.get("id") or "")
+            ),
+            None,
+        )
+        if target_entry is not None:
+            if not isinstance(target_entry.get("mentions"), list):
+                target_entry["mentions"] = []
+            existing = target_entry["mentions"]
+            for m in raw_mentions:
+                if m not in existing:
+                    existing.append(m)
+            _save_notes(repo, notes)
+            found = target_entry
+
+    return json.dumps({"mentioned": True, "discord": res, "note": found}, indent=2)
+
+
+@srv.tool(
+    "granite_github_summary",
+    "Fetch live GitHub Pull Requests, recent commits, active branches, and open issues for the team game repository.",
+    props={
+        "game_repo": {
+            "type": "string",
+            "description": "Optional 'owner/repo' (defaults to configured Granite game repo, e.g. brizzad/our-game).",
+        },
+    },
+    read_only=True,
+)
+def tool_granite_github_summary(args: dict[str, Any]) -> str:
+    gh = _read_json(_github_auth_path())
+    tok = os.environ.get("GITHUB_TOKEN", "").strip() or str(gh.get("token") or "").strip()
+    repo = str(args.get("game_repo") or gh.get("game_repo") or "brizzad/our-game").strip()
+    if not _REPO_RE.match(repo):
+        raise ToolError(f"Invalid GitHub repository format `{repo}`. Expected `owner/repo`.")
+    headers = {"User-Agent": USER_AGENT, "Accept": "application/vnd.github+json"}
+    if tok:
+        headers["Authorization"] = f"Bearer {tok}"
+
+    def _gh_get(path: str, allow_empty_409: bool = False) -> Any:
+        req = urllib.request.Request(f"https://api.github.com{path}", headers=headers)
+        try:
+            with urllib.request.urlopen(req, timeout=15) as r:
+                return json.loads(r.read().decode("utf-8", errors="replace"))
+        except urllib.error.HTTPError as exc:
+            if allow_empty_409 and exc.code == 409:
+                return []
+            raise
+
+    try:
+        prs = _gh_get(f"/repos/{repo}/pulls?state=open&per_page=15")
+        commits = _gh_get(f"/repos/{repo}/commits?per_page=10", allow_empty_409=True)
+        branches = _gh_get(f"/repos/{repo}/branches?per_page=25")
+        raw_issues = _gh_get(f"/repos/{repo}/issues?state=open&per_page=20")
+        issues = [i for i in raw_issues if "pull_request" not in i]
+    except Exception as exc:
+        raise ToolError(f"GitHub API request failed for {repo}: {exc}") from exc
+
+    return json.dumps(
+        {
+            "repo": repo,
+            "pull_requests": [
+                {
+                    "number": p.get("number"),
+                    "title": p.get("title"),
+                    "author": (p.get("user") or {}).get("login"),
+                    "head": (p.get("head") or {}).get("ref"),
+                    "base": (p.get("base") or {}).get("ref"),
+                    "draft": bool(p.get("draft")),
+                    "url": p.get("html_url"),
+                }
+                for p in prs
+            ],
+            "commits": [
+                {
+                    "sha": str(c.get("sha") or "")[:7],
+                    "message": (str((c.get("commit") or {}).get("message") or "").splitlines() or [""])[0],
+                    "author": (c.get("author") or {}).get("login")
+                    or ((c.get("commit") or {}).get("author") or {}).get("name"),
+                }
+                for c in commits
+            ],
+            "branches": [b.get("name") for b in branches],
+            "issues": [
+                {
+                    "number": i.get("number"),
+                    "title": i.get("title"),
+                    "author": (i.get("user") or {}).get("login"),
+                    "url": i.get("html_url"),
+                }
+                for i in issues
+            ],
+        },
+        indent=2,
+    )
 
 
 if __name__ == "__main__":

@@ -52,6 +52,40 @@ export interface AiChatMessage {
   is_ai: boolean;
 }
 
+export interface GithubCommitSummary {
+  sha: string;
+  message: string;
+  author: string;
+  date: string;
+  html_url: string;
+}
+
+export interface GithubBranchSummary {
+  name: string;
+  sha: string;
+  protected: boolean;
+}
+
+export interface GithubIssueSummary {
+  number: number;
+  title: string;
+  author: string;
+  labels: string[];
+  html_url: string;
+  updated_at: string;
+}
+
+export interface GithubRepoSummary {
+  repo: string;
+  html_url: string;
+  default_branch: string;
+  pushed_at: string;
+  pull_requests: GithubPullRequest[];
+  commits: GithubCommitSummary[];
+  branches: GithubBranchSummary[];
+  issues: GithubIssueSummary[];
+}
+
 export const githubTeamApi = {
   async getAuth(): Promise<GithubAuthState> {
     return invoke("granite_gh_get_auth");
@@ -111,6 +145,10 @@ export const githubTeamApi = {
 
   async closePr(gameRepo: string, prNumber: number): Promise<string> {
     return invoke("granite_gh_close_pr", { gameRepo, prNumber });
+  },
+
+  async repoSummary(gameRepo: string): Promise<GithubRepoSummary> {
+    return invoke("granite_gh_repo_summary", { gameRepo });
   },
 
   async loadTeamPolicy(repoPath: string): Promise<TeamWorkspaceConfig> {

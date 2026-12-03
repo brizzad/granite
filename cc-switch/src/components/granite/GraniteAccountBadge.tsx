@@ -48,6 +48,10 @@ export function GraniteAvatar({
   className?: string;
 }) {
   const [imgFailed, setImgFailed] = useState(false);
+
+  useEffect(() => {
+    setImgFailed(false);
+  }, [avatarUrl]);
   const dims =
     size === "xs"
       ? "h-5 w-5 text-[9px]"

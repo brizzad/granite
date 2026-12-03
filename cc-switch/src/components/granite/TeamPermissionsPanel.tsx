@@ -102,6 +102,9 @@ export function TeamPermissionsPanel() {
   );
   const [config, setConfig] = useState<TeamPermissionsFile | null>(null);
   const [newUser, setNewUser] = useState("");
+  const [allowedPathDrafts, setAllowedPathDrafts] = useState<
+    Record<string, string>
+  >({});
   const [busy, setBusy] = useState<string | null>(null);
 
   const canManage = Boolean(
@@ -167,6 +170,7 @@ export function TeamPermissionsPanel() {
 
   const updateAllowedPaths = (memberKey: string, raw: string) => {
     if (!config || !canManage || memberKey === "brizzad") return;
+    setAllowedPathDrafts((prev) => ({ ...prev, [memberKey]: raw }));
     const paths = raw
       .split(",")
       .map((s) => s.trim())
@@ -194,10 +198,19 @@ export function TeamPermissionsPanel() {
   const handleAddMember = async () => {
     const clean = newUser.trim().replace(/^@/, "");
     if (!clean || !config) return;
+    const existingKey = clean.toLowerCase();
+    if (config.members[existingKey]) {
+      toast.info(`@${clean} is already in the team list.`);
+      return;
+    }
     setBusy(`Looking up @${clean} on GitHub…`);
     try {
       const entry = await graniteAccountApi.lookupGithubUser(clean);
       const key = entry.login.toLowerCase();
+      if (config.members[key]) {
+        toast.info(`@${entry.login} is already in the team list.`);
+        return;
+      }
       setConfig((prev) => {
         if (!prev) return prev;
         return {
@@ -368,7 +381,10 @@ export function TeamPermissionsPanel() {
                 size="sm"
                 variant="outline"
                 disabled={Boolean(busy) || !repoPath.trim()}
-                onClick={() => void loadPermissions()}
+                onClick={() => {
+                  void loadPermissions();
+                  void refreshAccount();
+                }}
                 className="h-8 w-8 p-0"
                 title="Reload permissions"
               >
@@ -504,9 +520,19 @@ export function TeamPermissionsPanel() {
                             Allowed paths (empty = all non-protected):
                           </span>
                           <Input
-                            value={member.permissions.allowed_paths.join(", ")}
+                            value={
+                              allowedPathDrafts[key] ??
+                              member.permissions.allowed_paths.join(", ")
+                            }
                             onChange={(e) =>
                               updateAllowedPaths(key, e.target.value)
+                            }
+                            onBlur={() =>
+                              setAllowedPathDrafts((prev) => {
+                                const next = { ...prev };
+                                delete next[key];
+                                return next;
+                              })
                             }
                             placeholder="e.g. scripts/swamp/**, scenes/swamp/**"
                             className="h-7 text-xs font-mono"

@@ -33,7 +33,7 @@ done
 
 echo ""
 echo "===================================================================="
-echo "  Granite Studio & Godot Granite Edition — Linux Updater"
+echo "  Granite Studio & Godot Granite Edition - Linux Updater"
 echo "===================================================================="
 echo "Target directory: $INSTALL_DIR"
 
@@ -62,9 +62,9 @@ fi
 echo "[1/5] Checking latest release on github.com/$REPO..."
 RELEASE_JSON="$(curl -fsSL -H "User-Agent: Granite-Updater/2.0" -H "Accept: application/vnd.github+json" "${CURL_AUTH[@]}" "$API_URL")"
 
-PARSED="$(python3 - "$RELEASE_JSON" <<'PYEOF'
+PARSED="$(python3 - <<'PYEOF' <<<"$RELEASE_JSON"
 import json, re, sys
-rel = json.loads(sys.argv[1])
+rel = json.load(sys.stdin)
 tag = rel.get("tag_name", "")
 assets = rel.get("assets", [])
 
@@ -118,7 +118,7 @@ if [[ "$FORCE" -eq 0 && -n "$CURRENT_TAG" && "$CURRENT_TAG" == "$LATEST_TAG" && 
 fi
 
 if [[ -z "$ASSET_NAME" ]]; then
-  echo "[ERROR] No Linux release asset (.tar.gz / .AppImage) found in release $LATEST_TAG!" >&2
+  echo "[ERROR] No Linux release asset (.tar.gz / .zip / .AppImage) found in release $LATEST_TAG!" >&2
   exit 1
 fi
 
@@ -134,12 +134,39 @@ else
 fi
 
 echo "[3/5] Stopping running Granite processes..."
-pkill -f "$INSTALL_DIR/Granite" 2>/dev/null || true
-pkill -f "cc-switch" 2>/dev/null || true
+pkill -f "^$INSTALL_DIR/Granite" 2>/dev/null || true
+pkill -f "^$BIN_DIR/granite$" 2>/dev/null || true
+pkill -f "godot\.linuxbsd\.editor" 2>/dev/null || true
 sleep 0.5
 
 echo "[4/5] Installing to $INSTALL_DIR..."
 mkdir -p "$INSTALL_DIR" "$BIN_DIR" "$APP_DIR"
+
+install_extracted_payload() {
+  local extract_dir="$1"
+  local payload_dir="$extract_dir"
+  if [[ ! -f "$payload_dir/Granite" && ! -f "$payload_dir/Granite.AppImage" ]]; then
+    local sub
+    sub="$(find "$extract_dir" -mindepth 1 -maxdepth 1 -type d | head -n 1 || true)"
+    if [[ -n "$sub" ]]; then
+      payload_dir="$sub"
+    fi
+  fi
+  cp -a --remove-destination "$payload_dir/." "$INSTALL_DIR/"
+  if [[ -f "$INSTALL_DIR/Granite.AppImage" ]]; then
+    chmod +x "$INSTALL_DIR/Granite.AppImage"
+    ln -sf "$INSTALL_DIR/Granite.AppImage" "$BIN_DIR/granite"
+  elif [[ -f "$INSTALL_DIR/Granite" ]]; then
+    chmod +x "$INSTALL_DIR/Granite"
+    ln -sf "$INSTALL_DIR/Granite" "$BIN_DIR/granite"
+  fi
+  local godot_bin
+  godot_bin="$(find "$INSTALL_DIR/godot-granite" -maxdepth 1 -type f -name "godot.linuxbsd.editor.*" ! -name "*.debugsymbols" 2>/dev/null | head -n 1 || true)"
+  if [[ -n "$godot_bin" && -f "$godot_bin" ]]; then
+    chmod +x "$godot_bin"
+    ln -sf "$godot_bin" "$BIN_DIR/godot-granite"
+  fi
+}
 
 if [[ "$ASSET_NAME" == *.AppImage ]]; then
   chmod +x "$DL_FILE"
@@ -149,39 +176,30 @@ elif [[ "$ASSET_NAME" == *.tar.gz || "$ASSET_NAME" == *.tgz ]]; then
   EXTRACT_DIR="$TMP_DIR/extracted"
   mkdir -p "$EXTRACT_DIR"
   tar -xzf "$DL_FILE" -C "$EXTRACT_DIR"
-  PAYLOAD_DIR="$EXTRACT_DIR"
-  # Unwrap single top-level directory if present
-  if [[ ! -f "$PAYLOAD_DIR/Granite" && ! -f "$PAYLOAD_DIR/Granite.AppImage" ]]; then
-    SUB="$(find "$EXTRACT_DIR" -mindepth 1 -maxdepth 1 -type d | head -n 1 || true)"
-    if [[ -n "$SUB" ]]; then
-      PAYLOAD_DIR="$SUB"
-    fi
+  install_extracted_payload "$EXTRACT_DIR"
+elif [[ "$ASSET_NAME" == *.zip ]]; then
+  EXTRACT_DIR="$TMP_DIR/extracted"
+  mkdir -p "$EXTRACT_DIR"
+  if command -v unzip >/dev/null 2>&1; then
+    unzip -qo "$DL_FILE" -d "$EXTRACT_DIR"
+  else
+    python3 -m zipfile -e "$DL_FILE" "$EXTRACT_DIR"
   fi
-  cp -a "$PAYLOAD_DIR/." "$INSTALL_DIR/"
-  if [[ -f "$INSTALL_DIR/Granite.AppImage" ]]; then
-    chmod +x "$INSTALL_DIR/Granite.AppImage"
-    ln -sf "$INSTALL_DIR/Granite.AppImage" "$BIN_DIR/granite"
-  elif [[ -f "$INSTALL_DIR/Granite" ]]; then
-    chmod +x "$INSTALL_DIR/Granite"
-    ln -sf "$INSTALL_DIR/Granite" "$BIN_DIR/granite"
-  fi
-  if [[ -f "$INSTALL_DIR/godot-granite/godot.linuxbsd.editor.x86_64.mono" ]]; then
-    chmod +x "$INSTALL_DIR/godot-granite/godot.linuxbsd.editor.x86_64.mono"
-    ln -sf "$INSTALL_DIR/godot-granite/godot.linuxbsd.editor.x86_64.mono" "$BIN_DIR/godot-granite"
-  elif [[ -f "$INSTALL_DIR/godot-granite/godot.linuxbsd.editor.x86_64" ]]; then
-    chmod +x "$INSTALL_DIR/godot-granite/godot.linuxbsd.editor.x86_64"
-    ln -sf "$INSTALL_DIR/godot-granite/godot.linuxbsd.editor.x86_64" "$BIN_DIR/godot-granite"
-  fi
+  install_extracted_payload "$EXTRACT_DIR"
+else
+  echo "[ERROR] Unsupported Linux release asset format: $ASSET_NAME" >&2
+  exit 1
 fi
 
 echo "$LATEST_TAG" > "$INSTALL_DIR/version.txt"
 
 echo "[5/5] Installing 'granite-update' CLI command & desktop launchers..."
 UPDATER_TARGET="$INSTALL_DIR/update-granite.sh"
-if [[ -f "${BASH_SOURCE[0]:-}" && "$(realpath "${BASH_SOURCE[0]}" 2>/dev/null || true)" != "$(realpath "$UPDATER_TARGET" 2>/dev/null || true)" ]]; then
-  cp "${BASH_SOURCE[0]}" "$UPDATER_TARGET"
+SELF_SCRIPT="${BASH_SOURCE[0]:-}"
+if [[ -n "$SELF_SCRIPT" && -f "$SELF_SCRIPT" && "$(realpath "$SELF_SCRIPT" 2>/dev/null || true)" != "$(realpath "$UPDATER_TARGET" 2>/dev/null || true)" ]]; then
+  cp --remove-destination "$SELF_SCRIPT" "$UPDATER_TARGET"
 elif [[ ! -f "$UPDATER_TARGET" ]]; then
-  curl -fsSL "https://raw.githubusercontent.com/$REPO/main/scripts/update-granite.sh" -o "$UPDATER_TARGET" || true
+  curl -fsSL -H "User-Agent: Granite-Updater/2.0" "${CURL_AUTH[@]}" "https://raw.githubusercontent.com/$REPO/main/scripts/update-granite.sh" -o "$UPDATER_TARGET" || true
 fi
 if [[ -f "$UPDATER_TARGET" ]]; then
   chmod +x "$UPDATER_TARGET"

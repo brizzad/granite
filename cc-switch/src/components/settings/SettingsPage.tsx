@@ -45,6 +45,7 @@ import { LogConfigPanel } from "@/components/settings/LogConfigPanel";
 import { GeneralSection } from "@/components/settings/sections/GeneralSection";
 import { AppConfigSection } from "@/components/settings/sections/AppConfigSection";
 import { AiSetupSection } from "@/components/settings/sections/AiSetupSection";
+import { useGraniteAccount } from "@/components/granite/GraniteAccountBadge";
 import {
   SettingsBlock,
   SettingsBody,
@@ -92,6 +93,12 @@ export function SettingsPage({
   onOpenApp,
 }: SettingsPageProps) {
   const { t } = useTranslation();
+  const { account } = useGraniteAccount();
+  const isOwner = Boolean(account?.is_owner);
+  const effectiveSection: SettingsSection =
+    isOwner || section === "general" || section === "about"
+      ? section
+      : "general";
   const {
     settings,
     isLoading,
@@ -363,18 +370,18 @@ export function SettingsPage({
   );
 
   const isBusy = useMemo(() => isLoading && !settings, [isLoading, settings]);
-  const SectionIcon = SECTION_ICON[section];
+  const SectionIcon = SECTION_ICON[effectiveSection];
 
   const appConfigDirty =
     (appConfigDir?.trim() || undefined) !==
     (initialAppConfigDir?.trim() || undefined);
 
   const renderSection = () => {
-    if (section === "aiSetup") {
+    if (effectiveSection === "aiSetup") {
       return <AiSetupSection />;
     }
     if (!settings) return null;
-    switch (section) {
+    switch (effectiveSection) {
       case "general":
         return (
           <GeneralSection
