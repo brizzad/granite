@@ -66,7 +66,7 @@ jobs:
           args: ${{ matrix.args }}
           tagName: ${{ github.ref_name }}
           releaseName: "Granite ${{ github.ref_name }}"
-          releaseBody: "Granite v2.0.8 — Bundled godot-mcp-granite runtime deps so Godot MCP works out-of-the-box in NSIS/AppImage installs, plus updater fallback to NSIS setup.exe when no All-In-One zip is present (in addition to all v2.0.7 Windows GitHub sign-in, decluttered UI, AI MCP linking, and Discord invite fixes)."
+          releaseBody: "Granite v2.0.9 — Godot 4.4 Granite Edition now includes Per-Chunk Budget Auditing (aggregate tris/draw calls/memory + top offenders + per-project editable thresholds) and Chunk Tools (3D viewport chunk grid & load/unload radius overlay, one-click ChunkSceneGenerator wrapper, and Chunk_X_Z / WorldChunk.cs / ChunkCoords validator)."
           releaseDraft: false
           prerelease: false
 
