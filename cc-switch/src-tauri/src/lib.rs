@@ -2031,6 +2031,9 @@ pub fn run() {
             commands::granite_detect_ai_apps,
             commands::granite_launch_ai_app,
             commands::granite_launch_godot,
+            commands::granite_play_game,
+            commands::granite_play_game_info,
+            commands::granite_play_game_open_folder,
             // Granite Accounts & Brizzad Permission Management
             commands::granite_account_get,
             commands::granite_permissions_load,

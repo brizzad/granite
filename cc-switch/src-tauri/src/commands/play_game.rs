@@ -1,0 +1,546 @@
+//! One-click "Play OurGame" (Granite v2.1.0).
+//!
+//! Anyone on the team (developer or not) clicks one button and gets the latest game running:
+//!   1. A Granite-managed copy of the game lives in `Documents/OurGame-Play`. It is cloned (or
+//!      hard-reset) to the latest `origin/main`, so it never touches anyone's own working copy or
+//!      branch. Do not edit files in there: every Play resets it.
+//!   2. Git LFS assets are pulled.
+//!   3. The .NET 8 SDK is found, or installed (winget on Windows, Microsoft's user-level
+//!      dotnet-install script on Linux/macOS, no admin needed there).
+//!   4. The C# code is built (`dotnet build`).
+//!   5. Assets are imported headlessly the first time and whenever `main` changed.
+//!   6. The game starts with the bundled Godot Granite Edition: solo, as host, or joining an address.
+//!      If the window dies within a few seconds (typically a Vulkan driver problem) it is relaunched
+//!      once with the OpenGL renderer automatically.
+//!
+//! Progress is streamed to the UI through the `granite-play-progress` event.
+
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+use tauri::Emitter;
+use tokio::process::Command;
+
+use super::discord_bridge::{find_bundled_godot_binary, find_in_path, resolve_launch_project_dir};
+
+const DEFAULT_REPO_URL: &str = "https://github.com/brizzad/our-game.git";
+const PLAY_DIR_NAME: &str = "OurGame-Play";
+const PLAY_BRANCH: &str = "main";
+const IMPORT_STAMP: &str = ".godot/granite_play_imported";
+const LOG_FILE: &str = ".godot/granite_play_last_run.log";
+const PROGRESS_EVENT: &str = "granite-play-progress";
+
+static RUNNING: AtomicBool = AtomicBool::new(false);
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlayGameOptions {
+    /// "solo" (default), "host" or "join".
+    pub mode: Option<String>,
+    /// Host address for "join" (e.g. "192.168.1.20" or "100.64.0.3").
+    pub join_address: Option<String>,
+    /// Port for host/join (default 7777).
+    pub port: Option<u16>,
+    /// Start with the OpenGL (Compatibility) renderer instead of Vulkan.
+    pub opengl: Option<bool>,
+    /// Skip downloading updates (play the copy already on disk).
+    pub offline: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlayProgress {
+    pub step: u32,
+    pub total: u32,
+    pub message: String,
+    pub done: bool,
+    pub error: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlayGameInfo {
+    pub play_dir: String,
+    pub installed: bool,
+    pub version: Option<String>,
+    pub commit: Option<String>,
+    pub godot_found: bool,
+}
+
+struct Out {
+    ok: bool,
+    stdout: String,
+    stderr: String,
+}
+
+fn emit(app: &tauri::AppHandle, step: u32, message: impl Into<String>) {
+    let _ = app.emit(
+        PROGRESS_EVENT,
+        PlayProgress { step, total: 6, message: message.into(), done: false, error: false },
+    );
+}
+
+fn play_dir() -> PathBuf {
+    let docs = dirs::document_dir()
+        .or_else(|| dirs::home_dir().map(|h| h.join("Documents")))
+        .unwrap_or_else(|| PathBuf::from("."));
+    docs.join(PLAY_DIR_NAME)
+}
+
+fn hide_window(cmd: &mut Command) {
+    #[cfg(target_os = "windows")]
+    {
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    #[cfg(not(target_os = "windows"))]
+    let _ = cmd;
+}
+
+async fn run(program: &Path, args: &[&str], dir: Option<&Path>, envs: &[(String, String)], timeout_secs: u64) -> Result<Out, String> {
+    let mut cmd = Command::new(program);
+    cmd.args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("DOTNET_CLI_TELEMETRY_OPTOUT", "1")
+        .env("DOTNET_NOLOGO", "1")
+        .kill_on_drop(true);
+    if let Some(d) = dir {
+        cmd.current_dir(d);
+    }
+    for (k, v) in envs {
+        cmd.env(k, v);
+    }
+    hide_window(&mut cmd);
+    let child = cmd
+        .spawn()
+        .map_err(|e| format!("Could not start `{}`: {e}", program.display()))?;
+    let out = tokio::time::timeout(Duration::from_secs(timeout_secs), child.wait_with_output())
+        .await
+        .map_err(|_| format!("`{}` took longer than {} minutes and was stopped.", program.display(), timeout_secs / 60))?
+        .map_err(|e| format!("`{}` failed: {e}", program.display()))?;
+    Ok(Out {
+        ok: out.status.success(),
+        stdout: String::from_utf8_lossy(&out.stdout).to_string(),
+        stderr: String::from_utf8_lossy(&out.stderr).to_string(),
+    })
+}
+
+fn tail(text: &str, lines: usize) -> String {
+    let all: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
+    all[all.len().saturating_sub(lines)..].join("\n")
+}
+
+// ------------------------------------------------------------------ git
+
+fn git_exe() -> Result<PathBuf, String> {
+    if let Some(p) = find_in_path(&["git"]) {
+        return Ok(p);
+    }
+    // Windows: Git for Windows is not always on PATH (per-user installs, fresh installs before a re-login).
+    #[cfg(target_os = "windows")]
+    {
+        let mut roots: Vec<PathBuf> = Vec::new();
+        if let Some(local) = dirs::data_local_dir() {
+            roots.push(local.join("Programs").join("Git"));
+        }
+        for var in ["ProgramFiles", "ProgramW6432", "ProgramFiles(x86)"] {
+            if let Ok(pf) = std::env::var(var) {
+                roots.push(PathBuf::from(pf).join("Git"));
+            }
+        }
+        for root in roots {
+            for sub in ["cmd", "bin"] {
+                let candidate = root.join(sub).join("git.exe");
+                if candidate.is_file() {
+                    return Ok(candidate);
+                }
+            }
+        }
+    }
+    Err("Git was not found. Install Git for Windows (with Git LFS) or run the Granite installer again.".to_string())
+}
+
+/// The team repo URL: the developer copy's `origin` when there is one, else the default.
+async fn repo_url(git: &Path) -> String {
+    let dev = resolve_launch_project_dir(None);
+    if dev.join("project.godot").is_file() {
+        if let Ok(out) = run(git, &["remote", "get-url", "origin"], Some(&dev), &[], 20).await {
+            let url = out.stdout.trim().to_string();
+            if out.ok && !url.is_empty() {
+                return url;
+            }
+        }
+    }
+    DEFAULT_REPO_URL.to_string()
+}
+
+async fn update_game(app: &tauri::AppHandle, git: &Path, dir: &Path, offline: bool) -> Result<String, String> {
+    let lfs = run(git, &["lfs", "version"], None, &[], 20).await;
+    if !matches!(lfs, Ok(Out { ok: true, .. })) {
+        return Err("Git LFS is not installed (the game's models and textures need it). Install it from https://git-lfs.com or re-run the Granite installer.".to_string());
+    }
+
+    let has_copy = dir.join(".git").is_dir() && dir.join("project.godot").is_file();
+    if offline && has_copy {
+        return Ok("Offline: playing the copy already on this PC.".to_string());
+    }
+
+    if !has_copy {
+        let url = repo_url(git).await;
+        emit(app, 1, format!("Downloading the game for the first time from {url} (this can take a few minutes)…"));
+        if dir.exists() {
+            // A half-finished earlier download: start clean (this folder is Granite-owned).
+            let _ = std::fs::remove_dir_all(dir);
+        }
+        let dir_str = dir.to_string_lossy().to_string();
+        let clone = run(git, &["clone", "--depth", "1", "--branch", PLAY_BRANCH, &url, &dir_str], None, &[], 1800).await?;
+        if !clone.ok {
+            return Err(format!(
+                "Downloading the game failed. Sign in with GitHub in Granite (the repo is private) and check your internet.\n{}",
+                tail(&clone.stderr, 6)
+            ));
+        }
+    } else {
+        emit(app, 1, "Checking for game updates…");
+        let fetch = run(git, &["fetch", "--depth", "1", "origin", PLAY_BRANCH], Some(dir), &[], 600).await?;
+        if !fetch.ok {
+            // No internet (or no access): keep playing the last version instead of failing.
+            return Ok(format!("Could not check for updates, playing the last downloaded version.\n{}", tail(&fetch.stderr, 3)));
+        }
+        let reset = run(git, &["reset", "--hard", &format!("origin/{PLAY_BRANCH}")], Some(dir), &[], 120).await?;
+        if !reset.ok {
+            return Err(format!("Updating the game copy failed:\n{}", tail(&reset.stderr, 6)));
+        }
+        // Remove stray files but keep ignored caches (.godot import cache) so updates stay fast.
+        let _ = run(git, &["clean", "-fd"], Some(dir), &[], 120).await;
+    }
+
+    emit(app, 1, "Downloading models and textures (Git LFS)…");
+    let _ = run(git, &["lfs", "install", "--local"], Some(dir), &[], 60).await;
+    let pull = run(git, &["lfs", "pull"], Some(dir), &[], 1800).await?;
+    if !pull.ok {
+        return Err(format!("Downloading the game's assets (Git LFS) failed:\n{}", tail(&pull.stderr, 6)));
+    }
+    Ok("Game is up to date.".to_string())
+}
+
+async fn head_commit(git: &Path, dir: &Path) -> Option<String> {
+    let out = run(git, &["rev-parse", "--short", "HEAD"], Some(dir), &[], 20).await.ok()?;
+    out.ok.then(|| out.stdout.trim().to_string())
+}
+
+// ------------------------------------------------------------------ .NET
+
+fn dotnet_candidates() -> Vec<PathBuf> {
+    let mut list = Vec::new();
+    if let Ok(root) = std::env::var("DOTNET_ROOT") {
+        list.push(PathBuf::from(root).join(if cfg!(windows) { "dotnet.exe" } else { "dotnet" }));
+    }
+    if let Some(p) = find_in_path(&["dotnet"]) {
+        list.push(p);
+    }
+    #[cfg(target_os = "windows")]
+    {
+        for var in ["ProgramFiles", "ProgramW6432"] {
+            if let Ok(pf) = std::env::var(var) {
+                list.push(PathBuf::from(pf).join("dotnet").join("dotnet.exe"));
+            }
+        }
+        if let Some(local) = dirs::data_local_dir() {
+            list.push(local.join("Microsoft").join("dotnet").join("dotnet.exe"));
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        if let Some(home) = dirs::home_dir() {
+            list.push(home.join(".dotnet").join("dotnet"));
+        }
+        for p in ["/usr/share/dotnet/dotnet", "/usr/lib/dotnet/dotnet", "/usr/local/share/dotnet/dotnet", "/opt/dotnet/dotnet"] {
+            list.push(PathBuf::from(p));
+        }
+    }
+    list
+}
+
+/// A dotnet host that has an 8.0+ SDK.
+async fn find_dotnet8() -> Option<PathBuf> {
+    for candidate in dotnet_candidates() {
+        if !candidate.is_file() {
+            continue;
+        }
+        if let Ok(out) = run(&candidate, &["--list-sdks"], None, &[], 30).await {
+            let has8 = out.stdout.lines().any(|l| {
+                l.split('.').next().and_then(|m| m.trim().parse::<u32>().ok()).map(|m| m >= 8).unwrap_or(false)
+            });
+            if out.ok && has8 {
+                return Some(candidate);
+            }
+        }
+    }
+    None
+}
+
+async fn install_dotnet8(app: &tauri::AppHandle) -> Result<(), String> {
+    emit(app, 2, "Installing the .NET 8 SDK (needed once to build the game's C# code)…");
+    #[cfg(target_os = "windows")]
+    {
+        let winget = find_in_path(&["winget"]).ok_or_else(|| {
+            "The .NET 8 SDK is missing and winget is not available. Install it from https://dotnet.microsoft.com/download/dotnet/8.0 then press Play again.".to_string()
+        })?;
+        let out = run(
+            &winget,
+            &["install", "--id", "Microsoft.DotNet.SDK.8", "-e", "--silent", "--accept-source-agreements", "--accept-package-agreements"],
+            None,
+            &[],
+            1800,
+        )
+        .await?;
+        if !out.ok && !out.stdout.to_lowercase().contains("already installed") {
+            return Err(format!("Installing .NET 8 failed (winget):\n{}", tail(&out.stdout, 6)));
+        }
+        Ok(())
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let home = dirs::home_dir().ok_or("No home folder")?;
+        let script = std::env::temp_dir().join("granite-dotnet-install.sh");
+        let bytes = reqwest::get("https://dot.net/v1/dotnet-install.sh")
+            .await
+            .map_err(|e| format!("Could not download the .NET installer: {e}"))?
+            .bytes()
+            .await
+            .map_err(|e| format!("Could not download the .NET installer: {e}"))?;
+        std::fs::write(&script, &bytes).map_err(|e| format!("Could not save the .NET installer: {e}"))?;
+        let install_dir = home.join(".dotnet").to_string_lossy().to_string();
+        let script_str = script.to_string_lossy().to_string();
+        let out = run(Path::new("bash"), &[&script_str, "--channel", "8.0", "--install-dir", &install_dir], None, &[], 1800).await?;
+        if !out.ok {
+            return Err(format!("Installing .NET 8 failed:\n{}", tail(&out.stderr, 6)));
+        }
+        Ok(())
+    }
+}
+
+/// DOTNET_ROOT + PATH so Godot finds hostfxr even for a user-level (~/.dotnet) install.
+fn dotnet_env(dotnet: &Path) -> Vec<(String, String)> {
+    let real = std::fs::canonicalize(dotnet).unwrap_or_else(|_| dotnet.to_path_buf());
+    let root = real.parent().map(Path::to_path_buf).unwrap_or_default();
+    let mut path = std::env::var_os("PATH").unwrap_or_default();
+    if let Ok(joined) = std::env::join_paths(std::iter::once(root.clone()).chain(std::env::split_paths(&path))) {
+        path = joined;
+    }
+    vec![
+        ("DOTNET_ROOT".to_string(), root.to_string_lossy().to_string()),
+        ("PATH".to_string(), path.to_string_lossy().to_string()),
+    ]
+}
+
+// ------------------------------------------------------------------ Godot
+
+/// The console build on Windows (pipes output and exits cleanly for headless imports).
+fn console_variant(godot: &Path) -> PathBuf {
+    #[cfg(target_os = "windows")]
+    {
+        if let (Some(dir), Some(stem)) = (godot.parent(), godot.file_stem().and_then(|s| s.to_str())) {
+            let candidate = dir.join(format!("{stem}_console.exe"));
+            if candidate.is_file() {
+                return candidate;
+            }
+            if let Ok(entries) = std::fs::read_dir(dir) {
+                for e in entries.flatten() {
+                    let name = e.file_name().to_string_lossy().to_lowercase();
+                    if name.starts_with("godot") && name.contains("console") && name.ends_with(".exe") {
+                        return e.path();
+                    }
+                }
+            }
+        }
+    }
+    godot.to_path_buf()
+}
+
+fn game_args(dir: &Path, options: &PlayGameOptions, opengl: bool) -> Result<Vec<String>, String> {
+    let mut args = vec!["--path".to_string(), dir.to_string_lossy().to_string()];
+    if opengl {
+        args.push("--rendering-driver".to_string());
+        args.push("opengl3".to_string());
+    }
+    let port = options.port.unwrap_or(7777).to_string();
+    match options.mode.as_deref().unwrap_or("solo") {
+        "host" => {
+            args.extend(["--".to_string(), "--granite-role=host".to_string(), format!("--granite-port={port}")]);
+        }
+        "join" => {
+            let addr = options.join_address.as_deref().map(str::trim).unwrap_or("");
+            if addr.is_empty() || addr.starts_with('-') || addr.contains(char::is_whitespace) {
+                return Err("Type the host's address (for example 192.168.1.20) to join.".to_string());
+            }
+            args.extend([
+                "--".to_string(),
+                "--granite-role=client".to_string(),
+                format!("--granite-host={addr}"),
+                format!("--granite-port={port}"),
+            ]);
+        }
+        _ => {}
+    }
+    Ok(args)
+}
+
+fn spawn_game(godot: &Path, dir: &Path, args: &[String], envs: &[(String, String)]) -> Result<std::process::Child, String> {
+    let log = std::fs::File::create(dir.join(LOG_FILE)).ok();
+    let mut cmd = std::process::Command::new(godot);
+    cmd.args(args).current_dir(dir).stdin(Stdio::null());
+    match log.and_then(|f| f.try_clone().ok().map(|g| (f, g))) {
+        Some((out, err)) => {
+            cmd.stdout(out).stderr(err);
+        }
+        None => {
+            cmd.stdout(Stdio::null()).stderr(Stdio::null());
+        }
+    }
+    for (k, v) in envs {
+        cmd.env(k, v);
+    }
+    cmd.spawn().map_err(|e| format!("Could not start the game: {e}"))
+}
+
+// ------------------------------------------------------------------ commands
+
+#[tauri::command]
+pub async fn granite_play_game_info() -> Result<PlayGameInfo, String> {
+    let dir = play_dir();
+    let installed = dir.join("project.godot").is_file();
+    let version = std::fs::read_to_string(dir.join("scripts/core/GameManager.cs")).ok().and_then(|s| {
+        s.lines()
+            .find(|l| l.contains("GameVersion ="))
+            .and_then(|l| l.split('"').nth(1).map(String::from))
+    });
+    let commit = match git_exe() {
+        Ok(git) if installed => head_commit(&git, &dir).await,
+        _ => None,
+    };
+    Ok(PlayGameInfo {
+        play_dir: dir.to_string_lossy().to_string(),
+        installed,
+        version,
+        commit,
+        godot_found: find_bundled_godot_binary().is_some(),
+    })
+}
+
+#[tauri::command]
+pub async fn granite_play_game(app: tauri::AppHandle, options: Option<PlayGameOptions>) -> Result<String, String> {
+    if RUNNING.swap(true, Ordering::SeqCst) {
+        return Err("The game is already being prepared. Wait for it to finish.".to_string());
+    }
+    let result = play_inner(&app, options.unwrap_or_default()).await;
+    RUNNING.store(false, Ordering::SeqCst);
+    let (message, error) = match &result {
+        Ok(m) => (m.clone(), false),
+        Err(e) => (e.clone(), true),
+    };
+    let _ = app.emit(PROGRESS_EVENT, PlayProgress { step: 6, total: 6, message, done: true, error });
+    result
+}
+
+async fn play_inner(app: &tauri::AppHandle, options: PlayGameOptions) -> Result<String, String> {
+    let godot = find_bundled_godot_binary().ok_or_else(|| {
+        "Godot Granite Edition was not found next to Granite. Use Settings → Update (or `granite-update`) to repair Granite.".to_string()
+    })?;
+    let git = git_exe()?;
+    let dir = play_dir();
+    // Validate the join address before any slow work.
+    game_args(&dir, &options, false)?;
+
+    // 1. Download / update.
+    let update_note = update_game(app, &git, &dir, options.offline.unwrap_or(false)).await?;
+    let commit = head_commit(&git, &dir).await.unwrap_or_default();
+
+    // 2. .NET 8 SDK.
+    emit(app, 2, "Checking the .NET 8 SDK…");
+    let dotnet = match find_dotnet8().await {
+        Some(d) => d,
+        None => {
+            install_dotnet8(app).await?;
+            find_dotnet8().await.ok_or_else(|| {
+                "The .NET 8 SDK was installed but cannot be found yet. Restart Granite and press Play again.".to_string()
+            })?
+        }
+    };
+    let envs = dotnet_env(&dotnet);
+
+    // 3. Build the C# code.
+    emit(app, 3, "Building the game's code (C#)…");
+    let build = run(&dotnet, &["build", "OurGame.csproj", "-nologo", "-v", "q"], Some(&dir), &envs, 1200).await?;
+    if !build.ok {
+        let errors: Vec<&str> = build.stdout.lines().filter(|l| l.contains(" error ")).take(6).collect();
+        return Err(format!(
+            "Building the game failed. Tell the team (this build of main does not compile):\n{}",
+            if errors.is_empty() { tail(&build.stdout, 8) } else { errors.join("\n") }
+        ));
+    }
+
+    // 4. Import assets when this copy changed since the last import.
+    let stamp = dir.join(IMPORT_STAMP);
+    let imported = std::fs::read_to_string(&stamp).map(|s| s.trim() == commit).unwrap_or(false);
+    if !imported || !dir.join(".godot/imported").is_dir() {
+        emit(app, 4, "Importing models and textures (first time can take several minutes)…");
+        let headless = console_variant(&godot);
+        let dir_str = dir.to_string_lossy().to_string();
+        let import = run(&headless, &["--headless", "--path", &dir_str, "--import"], Some(&dir), &envs, 2400).await?;
+        if !import.ok && !dir.join(".godot/imported").is_dir() {
+            return Err(format!("Importing the game's assets failed:\n{}", tail(&format!("{}\n{}", import.stdout, import.stderr), 8)));
+        }
+        let _ = std::fs::write(&stamp, &commit);
+    } else {
+        emit(app, 4, "Assets already imported.");
+    }
+
+    // 5. Launch (with an automatic OpenGL retry if the window dies right away).
+    let mut opengl = options.opengl.unwrap_or(false);
+    emit(app, 5, "Starting the game…");
+    let mut args = game_args(&dir, &options, opengl)?;
+    let mut child = spawn_game(&godot, &dir, &args, &envs)?;
+    tokio::time::sleep(Duration::from_secs(6)).await;
+    if let Ok(Some(status)) = child.try_wait() {
+        if !status.success() && !opengl {
+            emit(app, 5, "The game closed right away; retrying with the OpenGL renderer…");
+            opengl = true;
+            args = game_args(&dir, &options, true)?;
+            child = spawn_game(&godot, &dir, &args, &envs)?;
+            tokio::time::sleep(Duration::from_secs(6)).await;
+        }
+        if let Ok(Some(status)) = child.try_wait() {
+            if !status.success() {
+                let log = std::fs::read_to_string(dir.join(LOG_FILE)).unwrap_or_default();
+                return Err(format!("The game stopped while starting. Last lines of the log:\n{}", tail(&log, 10)));
+            }
+        }
+    }
+
+    let mode = match options.mode.as_deref().unwrap_or("solo") {
+        "host" => format!(" as host on port {} — friends press Join with your address", options.port.unwrap_or(7777)),
+        "join" => format!(" joining {}", options.join_address.unwrap_or_default().trim()),
+        _ => String::new(),
+    };
+    Ok(format!(
+        "OurGame is running{mode}{} (main @ {commit}). {update_note}",
+        if opengl { " with OpenGL" } else { "" }
+    ))
+}
+
+/// Open Documents/OurGame-Play in the file manager (logs: .godot/granite_play_last_run.log).
+#[tauri::command]
+pub async fn granite_play_game_open_folder(app: tauri::AppHandle) -> Result<bool, String> {
+    let dir = play_dir();
+    if !dir.is_dir() {
+        return Err("The game has not been downloaded yet. Press Play first.".to_string());
+    }
+    crate::host_open::open_path(&app, &dir).map_err(|e| format!("Could not open the folder: {e}"))?;
+    Ok(true)
+}

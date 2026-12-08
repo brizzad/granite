@@ -1666,7 +1666,7 @@ pub struct DetectedAiApp {
     pub mcp_app_key: Option<String>,
 }
 
-fn find_in_path(names: &[&str]) -> Option<PathBuf> {
+pub(crate) fn find_in_path(names: &[&str]) -> Option<PathBuf> {
     let path_var = std::env::var_os("PATH")?;
     for dir in std::env::split_paths(&path_var) {
         for name in names {
@@ -1817,7 +1817,7 @@ fn detect_single_ai_app(id: &str) -> Option<PathBuf> {
     None
 }
 
-fn find_bundled_godot_binary() -> Option<PathBuf> {
+pub(crate) fn find_bundled_godot_binary() -> Option<PathBuf> {
     if let Ok(env_p) = std::env::var("GRANITE_GODOT_PATH") {
         let p = PathBuf::from(env_p.trim());
         if p.is_file() {
@@ -1894,7 +1894,7 @@ fn find_bundled_godot_binary() -> Option<PathBuf> {
     find_in_path(&["godot-granite"])
 }
 
-fn resolve_launch_project_dir(project_dir: Option<String>) -> PathBuf {
+pub(crate) fn resolve_launch_project_dir(project_dir: Option<String>) -> PathBuf {
     if let Some(raw) = project_dir {
         let p = PathBuf::from(raw.trim());
         if p.is_dir() {
