@@ -2033,6 +2033,7 @@ pub fn run() {
             commands::granite_launch_godot,
             commands::granite_play_game,
             commands::granite_play_game_info,
+            commands::granite_play_game_status,
             commands::granite_play_game_open_folder,
             // Granite Accounts & Brizzad Permission Management
             commands::granite_account_get,

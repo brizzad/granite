@@ -48,6 +48,30 @@ pub struct PlayGameOptions {
     pub opengl: Option<bool>,
     /// Skip downloading updates (play the copy already on disk).
     pub offline: Option<bool>,
+    /// false = "Update game": download + build + import, but do not start the game.
+    pub launch: Option<bool>,
+}
+
+/// One line of the setup checklist on the Play card.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SetupCheck {
+    pub id: String,
+    pub label: String,
+    /// "ok" | "auto" (Play installs it) | "action" (the user must do something) | "warn"
+    pub state: String,
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlaySetupStatus {
+    pub checks: Vec<SetupCheck>,
+    /// True when nothing needs the user (Play can install the rest itself).
+    pub ready: bool,
+    pub local_commit: Option<String>,
+    pub remote_commit: Option<String>,
+    pub update_available: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -135,22 +159,44 @@ fn tail(text: &str, lines: usize) -> String {
     all[all.len().saturating_sub(lines)..].join("\n")
 }
 
-// ------------------------------------------------------------------ git
+// ------------------------------------------------------------------ GitHub access
 
-/// Environment for every Play git call. With a Granite GitHub sign-in, the token is sent as an HTTP auth
-/// header through env-only git config (GIT_CONFIG_COUNT), so Git Credential Manager is never asked: no
-/// "Select an account" window (sign-in seeds two usernames), and nothing is written into .git/config.
-/// Git LFS reads the same header. Interactive credential prompts are always off, so nothing can hang.
-fn git_env() -> Vec<(String, String)> {
-    let mut env = vec![
-        ("GIT_TERMINAL_PROMPT".to_string(), "0".to_string()),
-        ("GCM_INTERACTIVE".to_string(), "never".to_string()),
-        ("GIT_LFS_SKIP_PUSH".to_string(), "1".to_string()),
-    ];
-    if let Some((_login, token)) = stored_github_credentials() {
+/// Where the GitHub token for Play comes from (shown in the setup checklist).
+#[derive(Debug, Clone)]
+struct GithubToken {
+    source: &'static str,
+    login: Option<String>,
+    token: String,
+}
+
+/// 1. Granite's own sign-in (Settings / the sign-in dialog), 2. the GitHub CLI (`gh auth token`).
+/// None = Git's own credential manager is allowed to ask (browser sign-in) as a last resort.
+async fn github_token() -> Option<GithubToken> {
+    if let Some((login, token)) = stored_github_credentials() {
+        return Some(GithubToken { source: "Granite sign-in", login: Some(login), token });
+    }
+    if let Some(gh) = find_in_path(&["gh"]) {
+        if let Ok(out) = run(&gh, &["auth", "token"], None, &[], 15).await {
+            let token = out.stdout.trim().to_string();
+            if out.ok && !token.is_empty() {
+                return Some(GithubToken { source: "GitHub CLI (gh)", login: None, token });
+            }
+        }
+    }
+    None
+}
+
+/// Environment for every Play git call. With a token, it is sent as an HTTP auth header through env-only
+/// git config (GIT_CONFIG_COUNT): Git Credential Manager is never asked (no "Select an account" window) and
+/// nothing is written into .git/config; Git LFS uses the same header. Without a token, Git's own credential
+/// manager may show its browser sign-in (Play is always started by a click, so a window is fine).
+fn git_env(token: Option<&GithubToken>) -> Vec<(String, String)> {
+    let mut env = vec![("GIT_TERMINAL_PROMPT".to_string(), "0".to_string())];
+    if let Some(t) = token {
         use base64::{engine::general_purpose::STANDARD, Engine as _};
-        let basic = STANDARD.encode(format!("x-access-token:{}", token.trim()));
+        let basic = STANDARD.encode(format!("x-access-token:{}", t.token.trim()));
         env.extend([
+            ("GCM_INTERACTIVE".to_string(), "never".to_string()),
             ("GIT_CONFIG_COUNT".to_string(), "2".to_string()),
             ("GIT_CONFIG_KEY_0".to_string(), "credential.helper".to_string()),
             ("GIT_CONFIG_VALUE_0".to_string(), String::new()),
@@ -160,6 +206,57 @@ fn git_env() -> Vec<(String, String)> {
     }
     env
 }
+
+/// "owner/repo" from a GitHub URL.
+fn github_slug(url: &str) -> Option<String> {
+    let rest = url.split("github.com").nth(1)?.trim_start_matches([':', '/']);
+    let slug = rest.trim_end_matches('/').trim_end_matches(".git");
+    (slug.split('/').count() == 2).then(|| slug.to_string())
+}
+
+/// Ok(login) when the token can see the repo; Err(step-by-step help) otherwise.
+async fn check_repo_access(token: &GithubToken, slug: &str) -> Result<String, String> {
+    let client = reqwest::Client::new();
+    let get = |url: String| {
+        client
+            .get(url)
+            .header("Authorization", format!("Bearer {}", token.token.trim()))
+            .header("User-Agent", "Granite-Studio")
+            .header("Accept", "application/vnd.github+json")
+            .timeout(Duration::from_secs(15))
+            .send()
+    };
+    let login = match get("https://api.github.com/user".to_string()).await {
+        Ok(r) if r.status().is_success() => r
+            .json::<serde_json::Value>()
+            .await
+            .ok()
+            .and_then(|v| v["login"].as_str().map(String::from))
+            .or_else(|| token.login.clone())
+            .unwrap_or_default(),
+        Ok(r) if r.status().as_u16() == 401 => {
+            return Err(format!(
+                "Your GitHub token ({}) is expired or was revoked. Sign in to Granite again with a new token (the button below).",
+                token.source
+            ))
+        }
+        Ok(r) => return Err(format!("GitHub answered {} — try again in a minute.", r.status())),
+        Err(e) => return Err(format!("Cannot reach GitHub ({e}). Check your internet connection.")),
+    };
+    match get(format!("https://api.github.com/repos/{slug}")).await {
+        Ok(r) if r.status().is_success() => Ok(login),
+        Ok(r) if matches!(r.status().as_u16(), 403 | 404) => Err(format!(
+            "Your GitHub account @{login} cannot see the private repo {slug}.\n\
+             1. Ask the owner (brizzad) to add @{login} as a collaborator (Granite → Owner Tools, or GitHub → Settings → Collaborators).\n\
+             2. Accept the invite: https://github.com/{slug}/invitations (Granite's sign-in also accepts it automatically).\n\
+             3. If your token is a fine-grained token, give it access to {slug} (or use a classic token with the \"repo\" scope)."
+        )),
+        Ok(r) => Err(format!("GitHub answered {} for {slug} — try again in a minute.", r.status())),
+        Err(e) => Err(format!("Cannot reach GitHub ({e}). Check your internet connection.")),
+    }
+}
+
+// ------------------------------------------------------------------ git
 
 fn git_exe() -> Result<PathBuf, String> {
     if let Some(p) = find_in_path(&["git"]) {
@@ -186,17 +283,114 @@ fn git_exe() -> Result<PathBuf, String> {
             }
         }
     }
-    Err("Git was not found. Install Git for Windows (with Git LFS) or run the Granite installer again.".to_string())
+    Err(missing_git_help())
+}
+
+fn missing_git_help() -> String {
+    if cfg!(target_os = "windows") {
+        "Git is not installed. Press Play again and Granite installs it, or install it from https://git-scm.com/download/win (keep \"Git LFS\" ticked).".to_string()
+    } else if cfg!(target_os = "macos") {
+        "Git is not installed. Run in a terminal: brew install git git-lfs && git lfs install".to_string()
+    } else {
+        "Git or Git LFS is not installed. Install both with your package manager, for example:\n\
+         Clover/Arch: clover software install git git-lfs   ·   Ubuntu/Debian: sudo apt install git git-lfs\n\
+         then run: git lfs install"
+            .to_string()
+    }
+}
+
+async fn has_lfs(git: &Path) -> bool {
+    matches!(run(git, &["lfs", "version"], None, &[], 20).await, Ok(Out { ok: true, .. }))
+}
+
+/// Windows: install Git for Windows (includes Git LFS) per-user and silently — no admin, no UAC.
+#[cfg(target_os = "windows")]
+async fn install_git(app: &tauri::AppHandle) -> Result<PathBuf, String> {
+    emit(app, 1, "Installing Git (with Git LFS) — needed once to download the game…");
+    let client = reqwest::Client::new();
+    let release: serde_json::Value = client
+        .get("https://api.github.com/repos/git-for-windows/git/releases/latest")
+        .header("User-Agent", "Granite-Studio")
+        .send()
+        .await
+        .map_err(|e| format!("Could not find the Git installer: {e}"))?
+        .json()
+        .await
+        .map_err(|e| format!("Could not find the Git installer: {e}"))?;
+    let url = release["assets"]
+        .as_array()
+        .and_then(|assets| {
+            assets.iter().find_map(|a| {
+                let name = a["name"].as_str()?;
+                (name.starts_with("Git-") && name.ends_with("-64-bit.exe")).then(|| a["browser_download_url"].as_str().map(String::from))?
+            })
+        })
+        .ok_or_else(|| missing_git_help())?;
+    let bytes = client
+        .get(&url)
+        .header("User-Agent", "Granite-Studio")
+        .send()
+        .await
+        .map_err(|e| format!("Downloading Git failed: {e}"))?
+        .bytes()
+        .await
+        .map_err(|e| format!("Downloading Git failed: {e}"))?;
+    let installer = std::env::temp_dir().join("granite-git-installer.exe");
+    std::fs::write(&installer, &bytes).map_err(|e| format!("Could not save the Git installer: {e}"))?;
+    // Per-user first (no admin, no UAC); if that is refused, a normal install (may ask for admin once).
+    let base = ["/VERYSILENT", "/NORESTART", "/NOCANCEL", "/SP-", "/SUPPRESSMSGBOXES"];
+    let mut per_user = base.to_vec();
+    per_user.push("/CURRENTUSER");
+    let mut installed = matches!(run(&installer, &per_user, None, &[], 1200).await, Ok(Out { ok: true, .. })) && git_exe().is_ok();
+    if !installed {
+        emit(app, 1, "Installing Git for all users (Windows may ask for permission)…");
+        installed = matches!(run(&installer, &base, None, &[], 1200).await, Ok(Out { ok: true, .. })) && git_exe().is_ok();
+    }
+    let _ = std::fs::remove_file(&installer);
+    if !installed {
+        return Err(format!("Installing Git failed. {}", missing_git_help()));
+    }
+    git_exe()
+}
+
+/// Git + Git LFS, installing them on Windows when missing.
+async fn ensure_git(app: &tauri::AppHandle) -> Result<PathBuf, String> {
+    let git = match git_exe() {
+        Ok(g) => g,
+        Err(help) => {
+            #[cfg(target_os = "windows")]
+            {
+                let _ = help;
+                install_git(app).await?
+            }
+            #[cfg(not(target_os = "windows"))]
+            {
+                let _ = app;
+                return Err(help);
+            }
+        }
+    };
+    if !has_lfs(&git).await {
+        #[cfg(target_os = "windows")]
+        {
+            // Git for Windows ships Git LFS; an install without it is repaired by reinstalling with LFS.
+            let git = install_git(app).await?;
+            if has_lfs(&git).await {
+                return Ok(git);
+            }
+        }
+        return Err(format!("Git LFS is missing (the game's models and textures need it). {}", missing_git_help()));
+    }
+    Ok(git)
 }
 
 /// The team repo URL: the developer copy's `origin` when there is one, else the default.
 async fn repo_url(git: &Path) -> String {
-    let genv = git_env();
     let dev = resolve_launch_project_dir(None);
     if dev.join("project.godot").is_file() {
-        if let Ok(out) = run(git, &["remote", "get-url", "origin"], Some(&dev), &genv, 20).await {
+        if let Ok(out) = run(git, &["remote", "get-url", "origin"], Some(&dev), &[], 20).await {
             let url = out.stdout.trim().to_string();
-            if out.ok && !url.is_empty() {
+            if out.ok && url.contains("github.com") {
                 return url;
             }
         }
@@ -204,51 +398,56 @@ async fn repo_url(git: &Path) -> String {
     DEFAULT_REPO_URL.to_string()
 }
 
-async fn update_game(app: &tauri::AppHandle, git: &Path, dir: &Path, offline: bool) -> Result<String, String> {
-    let genv = git_env();
-    let lfs = run(git, &["lfs", "version"], None, &genv, 20).await;
-    if !matches!(lfs, Ok(Out { ok: true, .. })) {
-        return Err("Git LFS is not installed (the game's models and textures need it). Install it from https://git-lfs.com or re-run the Granite installer.".to_string());
+/// Latest commit of main on GitHub (short hash), or the reason it could not be read.
+async fn remote_head(git: &Path, url: &str, env: &[(String, String)]) -> Result<String, String> {
+    let out = run(git, &["ls-remote", url, &format!("refs/heads/{PLAY_BRANCH}")], None, env, 60).await?;
+    if !out.ok {
+        return Err(tail(&out.stderr, 3));
     }
+    out.stdout
+        .split_whitespace()
+        .next()
+        .map(|h| h.chars().take(7).collect())
+        .ok_or_else(|| "main was not found on GitHub".to_string())
+}
 
+async fn update_game(app: &tauri::AppHandle, git: &Path, dir: &Path, offline: bool, genv: &[(String, String)], url: &str) -> Result<String, String> {
     let has_copy = dir.join(".git").is_dir() && dir.join("project.godot").is_file();
     if offline && has_copy {
         return Ok("Offline: playing the copy already on this PC.".to_string());
     }
 
     if !has_copy {
-        let url = repo_url(git).await;
         emit(app, 1, format!("Downloading the game for the first time from {url} (this can take a few minutes)…"));
         if dir.exists() {
             // A half-finished earlier download: start clean (this folder is Granite-owned).
             let _ = std::fs::remove_dir_all(dir);
         }
         let dir_str = dir.to_string_lossy().to_string();
-        let clone = run(git, &["clone", "--depth", "1", "--branch", PLAY_BRANCH, &url, &dir_str], None, &genv, 1800).await?;
+        let clone = run(git, &["clone", "--depth", "1", "--branch", PLAY_BRANCH, url, &dir_str], None, genv, 1800).await?;
         if !clone.ok {
-            return Err(format!(
-                "Downloading the game failed. Sign in with GitHub in Granite (the repo is private) and check your internet.\n{}",
-                tail(&clone.stderr, 6)
-            ));
+            return Err(format!("Downloading the game failed:\n{}", tail(&clone.stderr, 6)));
         }
     } else {
-        emit(app, 1, "Checking for game updates…");
-        let fetch = run(git, &["fetch", "--depth", "1", "origin", PLAY_BRANCH], Some(dir), &genv, 600).await?;
+        emit(app, 1, "Downloading the latest version of the game…");
+        // Keep the copy pointed at the team repo even if it was cloned from another URL earlier.
+        let _ = run(git, &["remote", "set-url", "origin", url], Some(dir), genv, 30).await;
+        let fetch = run(git, &["fetch", "--depth", "1", "origin", PLAY_BRANCH], Some(dir), genv, 600).await?;
         if !fetch.ok {
             // No internet (or no access): keep playing the last version instead of failing.
-            return Ok(format!("Could not check for updates, playing the last downloaded version.\n{}", tail(&fetch.stderr, 3)));
+            return Ok(format!("Could not download updates, playing the last downloaded version.\n{}", tail(&fetch.stderr, 3)));
         }
-        let reset = run(git, &["reset", "--hard", &format!("origin/{PLAY_BRANCH}")], Some(dir), &genv, 120).await?;
+        let reset = run(git, &["reset", "--hard", &format!("origin/{PLAY_BRANCH}")], Some(dir), genv, 120).await?;
         if !reset.ok {
             return Err(format!("Updating the game copy failed:\n{}", tail(&reset.stderr, 6)));
         }
         // Remove stray files but keep ignored caches (.godot import cache) so updates stay fast.
-        let _ = run(git, &["clean", "-fd"], Some(dir), &genv, 120).await;
+        let _ = run(git, &["clean", "-fd"], Some(dir), genv, 120).await;
     }
 
     emit(app, 1, "Downloading models and textures (Git LFS)…");
-    let _ = run(git, &["lfs", "install", "--local"], Some(dir), &genv, 60).await;
-    let pull = run(git, &["lfs", "pull"], Some(dir), &genv, 1800).await?;
+    let _ = run(git, &["lfs", "install", "--local"], Some(dir), genv, 60).await;
+    let pull = run(git, &["lfs", "pull"], Some(dir), genv, 1800).await?;
     if !pull.ok {
         return Err(format!("Downloading the game's assets (Git LFS) failed:\n{}", tail(&pull.stderr, 6)));
     }
@@ -557,6 +756,88 @@ pub async fn granite_play_game_info() -> Result<PlayGameInfo, String> {
     })
 }
 
+fn check(id: &str, label: &str, state: &str, detail: impl Into<String>) -> SetupCheck {
+    SetupCheck { id: id.to_string(), label: label.to_string(), state: state.to_string(), detail: detail.into() }
+}
+
+/// Setup checklist + update check for the Play card (read-only: installs nothing).
+#[tauri::command]
+pub async fn granite_play_game_status() -> Result<PlaySetupStatus, String> {
+    let mut checks = Vec::new();
+    let dir = play_dir();
+
+    let godot_ok = find_bundled_godot_binary().is_some();
+    checks.push(check(
+        "godot",
+        "Godot Granite Edition",
+        if godot_ok { "ok" } else { "action" },
+        if godot_ok { "Bundled with Granite." } else { "Missing next to Granite: Settings → About → Update Granite & Godot." },
+    ));
+
+    let git = git_exe().ok();
+    match &git {
+        Some(g) if has_lfs(g).await => checks.push(check("git", "Git + Git LFS", "ok", "Installed.")),
+        Some(_) => checks.push(check(
+            "git",
+            "Git + Git LFS",
+            if cfg!(target_os = "windows") { "auto" } else { "action" },
+            if cfg!(target_os = "windows") { "Git LFS is missing: Play reinstalls Git with LFS automatically.".to_string() } else { missing_git_help() },
+        )),
+        None => checks.push(check(
+            "git",
+            "Git + Git LFS",
+            if cfg!(target_os = "windows") { "auto" } else { "action" },
+            if cfg!(target_os = "windows") { "Not installed: Play installs it automatically (no admin needed).".to_string() } else { missing_git_help() },
+        )),
+    }
+
+    let url = match &git {
+        Some(g) => repo_url(g).await,
+        None => DEFAULT_REPO_URL.to_string(),
+    };
+    let slug = github_slug(&url).unwrap_or_else(|| "brizzad/our-game".to_string());
+    let token = github_token().await;
+    let mut access_ok = false;
+    match &token {
+        Some(t) => match check_repo_access(t, &slug).await {
+            Ok(login) => {
+                access_ok = true;
+                checks.push(check("github", "GitHub access", "ok", format!("@{login} can download {slug} ({}).", t.source)));
+            }
+            Err(help) => checks.push(check("github", "GitHub access", "action", help)),
+        },
+        None => checks.push(check(
+            "github",
+            "GitHub access",
+            "action",
+            format!(
+                "Not signed in. The game repo {slug} is private, so Granite needs your GitHub account:\n                 1. Press \"Sign in with GitHub\" below.\n                 2. Press \"Open GitHub to Generate Token\", create the token (keep the \"repo\" box ticked), copy it.\n                 3. Paste it into Granite and press Sign in. Your account must be a collaborator on {slug} (ask brizzad)."
+            ),
+        )),
+    }
+
+    let dotnet_ok = find_dotnet8().await.is_some();
+    checks.push(check(
+        "dotnet",
+        ".NET 8 SDK",
+        if dotnet_ok { "ok" } else { "auto" },
+        if dotnet_ok { "Installed." } else { "Not installed: Play installs it automatically (no admin needed)." },
+    ));
+
+    let local_commit = match &git {
+        Some(g) if dir.join(".git").is_dir() => head_commit(g, &dir).await,
+        _ => None,
+    };
+    let remote_commit = match (&git, access_ok) {
+        (Some(g), true) => remote_head(g, &url, &git_env(token.as_ref())).await.ok(),
+        _ => None,
+    };
+    let update_available = matches!((&local_commit, &remote_commit), (Some(l), Some(r)) if !r.starts_with(l.as_str()) && !l.starts_with(r.as_str()))
+        || (local_commit.is_none() && remote_commit.is_some());
+    let ready = checks.iter().all(|c| c.state == "ok" || c.state == "auto");
+    Ok(PlaySetupStatus { checks, ready, local_commit, remote_commit, update_available })
+}
+
 #[tauri::command]
 pub async fn granite_play_game(app: tauri::AppHandle, options: Option<PlayGameOptions>) -> Result<String, String> {
     if RUNNING.swap(true, Ordering::SeqCst) {
@@ -576,13 +857,38 @@ async fn play_inner(app: &tauri::AppHandle, options: PlayGameOptions) -> Result<
     let godot = find_bundled_godot_binary().ok_or_else(|| {
         "Godot Granite Edition was not found next to Granite. Use Settings → Update (or `granite-update`) to repair Granite.".to_string()
     })?;
-    let git = git_exe()?;
     let dir = play_dir();
     // Validate the join address before any slow work.
     game_args(&dir, &options)?;
 
-    // 1. Download / update.
-    let update_note = update_game(app, &git, &dir, options.offline.unwrap_or(false)).await?;
+    // 1. Git (installed on Windows when missing), GitHub access, then download / update.
+    emit(app, 1, "Checking Git and your GitHub access…");
+    let git = ensure_git(app).await?;
+    let url = repo_url(&git).await;
+    let slug = github_slug(&url).unwrap_or_else(|| "brizzad/our-game".to_string());
+    let token = github_token().await;
+    let offline = options.offline.unwrap_or(false);
+    let has_copy = dir.join("project.godot").is_file();
+    if let Some(t) = &token {
+        if let Err(help) = check_repo_access(t, &slug).await {
+            if !has_copy {
+                return Err(help); // nothing to play yet: the user has to fix access first
+            }
+            emit(app, 1, format!("{help}\nPlaying the last downloaded version."));
+        }
+    } else if !has_copy {
+        emit(app, 1, "You are not signed in to Granite: Git may open a GitHub sign-in window…");
+    }
+    let genv = git_env(token.as_ref());
+    let update_note = match update_game(app, &git, &dir, offline, &genv, &url).await {
+        Ok(note) => note,
+        Err(e) if token.is_none() => {
+            return Err(format!(
+                "{e}\n\nThe game repo {slug} is private: press \"Sign in with GitHub\" on the Play card, paste a GitHub token (\"repo\" scope), then press Play again."
+            ))
+        }
+        Err(e) => return Err(e),
+    };
     let commit = head_commit(&git, &dir).await.unwrap_or_default();
 
     // 2. .NET 8 SDK.
@@ -623,6 +929,10 @@ async fn play_inner(app: &tauri::AppHandle, options: PlayGameOptions) -> Result<
         let _ = std::fs::write(&stamp, &commit);
     } else {
         emit(app, 4, "Assets already imported.");
+    }
+
+    if options.launch == Some(false) {
+        return Ok(format!("Game updated to main @ {commit} and ready — press Play to start it. {update_note}"));
     }
 
     // 5. Launch. Godot falls back Vulkan -> OpenGL 3 -> ANGLE by itself; Granite watches the log to know the

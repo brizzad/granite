@@ -92,6 +92,17 @@ export function GitHubSignInGate() {
     };
   }, []);
 
+  // The Play card (and anything else) can reopen this dialog: window.dispatchEvent(new Event("granite:open-github-signin")).
+  useEffect(() => {
+    const reopen = () => {
+      setError(null);
+      setChecked(true);
+      setOpen(true);
+    };
+    window.addEventListener("granite:open-github-signin", reopen);
+    return () => window.removeEventListener("granite:open-github-signin", reopen);
+  }, []);
+
   const handleSignIn = async () => {
     const trimmed = token.trim();
     if (!trimmed) {
