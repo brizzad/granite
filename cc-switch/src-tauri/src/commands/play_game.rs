@@ -24,6 +24,7 @@ use tauri::Emitter;
 use tokio::process::Command;
 
 use super::discord_bridge::{find_bundled_godot_binary, find_in_path, resolve_launch_project_dir};
+use super::github_team::stored_github_credentials;
 
 const DEFAULT_REPO_URL: &str = "https://github.com/brizzad/our-game.git";
 const PLAY_DIR_NAME: &str = "OurGame-Play";
@@ -136,6 +137,30 @@ fn tail(text: &str, lines: usize) -> String {
 
 // ------------------------------------------------------------------ git
 
+/// Environment for every Play git call. With a Granite GitHub sign-in, the token is sent as an HTTP auth
+/// header through env-only git config (GIT_CONFIG_COUNT), so Git Credential Manager is never asked: no
+/// "Select an account" window (sign-in seeds two usernames), and nothing is written into .git/config.
+/// Git LFS reads the same header. Interactive credential prompts are always off, so nothing can hang.
+fn git_env() -> Vec<(String, String)> {
+    let mut env = vec![
+        ("GIT_TERMINAL_PROMPT".to_string(), "0".to_string()),
+        ("GCM_INTERACTIVE".to_string(), "never".to_string()),
+        ("GIT_LFS_SKIP_PUSH".to_string(), "1".to_string()),
+    ];
+    if let Some((_login, token)) = stored_github_credentials() {
+        use base64::{engine::general_purpose::STANDARD, Engine as _};
+        let basic = STANDARD.encode(format!("x-access-token:{}", token.trim()));
+        env.extend([
+            ("GIT_CONFIG_COUNT".to_string(), "2".to_string()),
+            ("GIT_CONFIG_KEY_0".to_string(), "credential.helper".to_string()),
+            ("GIT_CONFIG_VALUE_0".to_string(), String::new()),
+            ("GIT_CONFIG_KEY_1".to_string(), "http.https://github.com/.extraheader".to_string()),
+            ("GIT_CONFIG_VALUE_1".to_string(), format!("AUTHORIZATION: basic {basic}")),
+        ]);
+    }
+    env
+}
+
 fn git_exe() -> Result<PathBuf, String> {
     if let Some(p) = find_in_path(&["git"]) {
         return Ok(p);
@@ -166,9 +191,10 @@ fn git_exe() -> Result<PathBuf, String> {
 
 /// The team repo URL: the developer copy's `origin` when there is one, else the default.
 async fn repo_url(git: &Path) -> String {
+    let genv = git_env();
     let dev = resolve_launch_project_dir(None);
     if dev.join("project.godot").is_file() {
-        if let Ok(out) = run(git, &["remote", "get-url", "origin"], Some(&dev), &[], 20).await {
+        if let Ok(out) = run(git, &["remote", "get-url", "origin"], Some(&dev), &genv, 20).await {
             let url = out.stdout.trim().to_string();
             if out.ok && !url.is_empty() {
                 return url;
@@ -179,7 +205,8 @@ async fn repo_url(git: &Path) -> String {
 }
 
 async fn update_game(app: &tauri::AppHandle, git: &Path, dir: &Path, offline: bool) -> Result<String, String> {
-    let lfs = run(git, &["lfs", "version"], None, &[], 20).await;
+    let genv = git_env();
+    let lfs = run(git, &["lfs", "version"], None, &genv, 20).await;
     if !matches!(lfs, Ok(Out { ok: true, .. })) {
         return Err("Git LFS is not installed (the game's models and textures need it). Install it from https://git-lfs.com or re-run the Granite installer.".to_string());
     }
@@ -197,7 +224,7 @@ async fn update_game(app: &tauri::AppHandle, git: &Path, dir: &Path, offline: bo
             let _ = std::fs::remove_dir_all(dir);
         }
         let dir_str = dir.to_string_lossy().to_string();
-        let clone = run(git, &["clone", "--depth", "1", "--branch", PLAY_BRANCH, &url, &dir_str], None, &[], 1800).await?;
+        let clone = run(git, &["clone", "--depth", "1", "--branch", PLAY_BRANCH, &url, &dir_str], None, &genv, 1800).await?;
         if !clone.ok {
             return Err(format!(
                 "Downloading the game failed. Sign in with GitHub in Granite (the repo is private) and check your internet.\n{}",
@@ -206,22 +233,22 @@ async fn update_game(app: &tauri::AppHandle, git: &Path, dir: &Path, offline: bo
         }
     } else {
         emit(app, 1, "Checking for game updates…");
-        let fetch = run(git, &["fetch", "--depth", "1", "origin", PLAY_BRANCH], Some(dir), &[], 600).await?;
+        let fetch = run(git, &["fetch", "--depth", "1", "origin", PLAY_BRANCH], Some(dir), &genv, 600).await?;
         if !fetch.ok {
             // No internet (or no access): keep playing the last version instead of failing.
             return Ok(format!("Could not check for updates, playing the last downloaded version.\n{}", tail(&fetch.stderr, 3)));
         }
-        let reset = run(git, &["reset", "--hard", &format!("origin/{PLAY_BRANCH}")], Some(dir), &[], 120).await?;
+        let reset = run(git, &["reset", "--hard", &format!("origin/{PLAY_BRANCH}")], Some(dir), &genv, 120).await?;
         if !reset.ok {
             return Err(format!("Updating the game copy failed:\n{}", tail(&reset.stderr, 6)));
         }
         // Remove stray files but keep ignored caches (.godot import cache) so updates stay fast.
-        let _ = run(git, &["clean", "-fd"], Some(dir), &[], 120).await;
+        let _ = run(git, &["clean", "-fd"], Some(dir), &genv, 120).await;
     }
 
     emit(app, 1, "Downloading models and textures (Git LFS)…");
-    let _ = run(git, &["lfs", "install", "--local"], Some(dir), &[], 60).await;
-    let pull = run(git, &["lfs", "pull"], Some(dir), &[], 1800).await?;
+    let _ = run(git, &["lfs", "install", "--local"], Some(dir), &genv, 60).await;
+    let pull = run(git, &["lfs", "pull"], Some(dir), &genv, 1800).await?;
     if !pull.ok {
         return Err(format!("Downloading the game's assets (Git LFS) failed:\n{}", tail(&pull.stderr, 6)));
     }
@@ -288,9 +315,46 @@ async fn install_dotnet8(app: &tauri::AppHandle) -> Result<(), String> {
     emit(app, 2, "Installing the .NET 8 SDK (needed once to build the game's C# code)…");
     #[cfg(target_os = "windows")]
     {
-        let winget = find_in_path(&["winget"]).ok_or_else(|| {
-            "The .NET 8 SDK is missing and winget is not available. Install it from https://dotnet.microsoft.com/download/dotnet/8.0 then press Play again.".to_string()
-        })?;
+        // 1st choice: Microsoft's official per-user installer script into %LOCALAPPDATA%\Microsoft\dotnet
+        // (no admin, no UAC prompt, works on editions without winget such as LTSC).
+        let user_install = async {
+            let local = dirs::data_local_dir().ok_or("No local app data folder")?;
+            let install_dir = local.join("Microsoft").join("dotnet").to_string_lossy().to_string();
+            let script = std::env::temp_dir().join("granite-dotnet-install.ps1");
+            let bytes = reqwest::get("https://dot.net/v1/dotnet-install.ps1")
+                .await
+                .map_err(|e| format!("Could not download the .NET installer: {e}"))?
+                .bytes()
+                .await
+                .map_err(|e| format!("Could not download the .NET installer: {e}"))?;
+            std::fs::write(&script, &bytes).map_err(|e| format!("Could not save the .NET installer: {e}"))?;
+            let script_str = script.to_string_lossy().to_string();
+            let out = run(
+                Path::new("powershell"),
+                &["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", &script_str, "-Channel", "8.0", "-InstallDir", &install_dir],
+                None,
+                &[],
+                1800,
+            )
+            .await?;
+            if out.ok {
+                Ok(())
+            } else {
+                Err(format!("{}\n{}", tail(&out.stdout, 4), tail(&out.stderr, 4)))
+            }
+        };
+        let first: Result<(), String> = user_install.await;
+        if first.is_ok() {
+            return Ok(());
+        }
+
+        // Fallback: winget (machine-wide; may show a UAC prompt).
+        let Some(winget) = find_in_path(&["winget"]) else {
+            return Err(format!(
+                "Installing the .NET 8 SDK failed. Install it from https://dotnet.microsoft.com/download/dotnet/8.0 then press Play again.\n{}",
+                first.unwrap_err()
+            ));
+        };
         let out = run(
             &winget,
             &["install", "--id", "Microsoft.DotNet.SDK.8", "-e", "--silent", "--accept-source-agreements", "--accept-package-agreements"],
@@ -363,9 +427,69 @@ fn console_variant(godot: &Path) -> PathBuf {
     godot.to_path_buf()
 }
 
-fn game_args(dir: &Path, options: &PlayGameOptions, opengl: bool) -> Result<Vec<String>, String> {
+/// Windows: folders that hold ANGLE (libEGL.dll / libGLESv2.dll). This Godot build loads ANGLE dynamically for
+/// its last-resort renderer (OpenGL on Direct3D 11, which also runs on the software "Basic Render Driver"), and
+/// every PC that runs Granite already has ANGLE through the WebView2 runtime / Edge. Nothing is redistributed:
+/// the game's PATH just includes the user's own copy.
+#[cfg(target_os = "windows")]
+fn angle_dirs() -> Vec<PathBuf> {
+    let mut dirs_found = Vec::new();
+    let mut push_if_angle = |dir: PathBuf| {
+        if dir.join("libEGL.dll").is_file() && dir.join("libGLESv2.dll").is_file() {
+            dirs_found.push(dir);
+        }
+    };
+    if let Ok(windir) = std::env::var("WINDIR") {
+        push_if_angle(PathBuf::from(windir).join("System32").join("Microsoft-Edge-WebView"));
+    }
+    for var in ["ProgramFiles(x86)", "ProgramFiles"] {
+        if let Ok(pf) = std::env::var(var) {
+            for app in ["EdgeWebView", "Edge"] {
+                let root = PathBuf::from(&pf).join("Microsoft").join(app).join("Application");
+                if let Ok(entries) = std::fs::read_dir(&root) {
+                    let mut versions: Vec<PathBuf> = entries
+                        .flatten()
+                        .map(|e| e.path())
+                        .filter(|p| p.file_name().and_then(|n| n.to_str()).map(|n| n.starts_with(|c: char| c.is_ascii_digit())).unwrap_or(false))
+                        .collect();
+                    versions.sort();
+                    if let Some(latest) = versions.pop() {
+                        push_if_angle(latest);
+                    }
+                }
+            }
+        }
+    }
+    dirs_found
+}
+
+/// The game's environment: the .NET env plus (Windows) ANGLE folders on PATH.
+fn game_env(base: &[(String, String)]) -> Vec<(String, String)> {
+    #[allow(unused_mut)]
+    let mut env = base.to_vec();
+    #[cfg(target_os = "windows")]
+    {
+        let extra = angle_dirs();
+        if !extra.is_empty() {
+            let current = env
+                .iter()
+                .find(|(k, _)| k == "PATH")
+                .map(|(_, v)| std::ffi::OsString::from(v))
+                .or_else(|| std::env::var_os("PATH"))
+                .unwrap_or_default();
+            if let Ok(joined) = std::env::join_paths(extra.into_iter().chain(std::env::split_paths(&current))) {
+                env.retain(|(k, _)| k != "PATH");
+                env.push(("PATH".to_string(), joined.to_string_lossy().to_string()));
+            }
+        }
+    }
+    env
+}
+
+fn game_args(dir: &Path, options: &PlayGameOptions) -> Result<Vec<String>, String> {
     let mut args = vec!["--path".to_string(), dir.to_string_lossy().to_string()];
-    if opengl {
+    if options.opengl.unwrap_or(false) {
+        // Godot itself falls back Vulkan -> OpenGL 3 -> ANGLE when a driver fails; this just skips Vulkan.
         args.push("--rendering-driver".to_string());
         args.push("opengl3".to_string());
     }
@@ -455,7 +579,7 @@ async fn play_inner(app: &tauri::AppHandle, options: PlayGameOptions) -> Result<
     let git = git_exe()?;
     let dir = play_dir();
     // Validate the join address before any slow work.
-    game_args(&dir, &options, false)?;
+    game_args(&dir, &options)?;
 
     // 1. Download / update.
     let update_note = update_game(app, &git, &dir, options.offline.unwrap_or(false)).await?;
@@ -501,25 +625,32 @@ async fn play_inner(app: &tauri::AppHandle, options: PlayGameOptions) -> Result<
         emit(app, 4, "Assets already imported.");
     }
 
-    // 5. Launch (with an automatic OpenGL retry if the window dies right away).
-    let mut opengl = options.opengl.unwrap_or(false);
+    // 5. Launch. Godot falls back Vulkan -> OpenGL 3 -> ANGLE by itself; Granite watches the log to know the
+    // outcome, because when every renderer fails Godot keeps a modal error box open (the process stays alive).
     emit(app, 5, "Starting the game…");
-    let mut args = game_args(&dir, &options, opengl)?;
-    let mut child = spawn_game(&godot, &dir, &args, &envs)?;
-    tokio::time::sleep(Duration::from_secs(6)).await;
-    if let Ok(Some(status)) = child.try_wait() {
-        if !status.success() && !opengl {
-            emit(app, 5, "The game closed right away; retrying with the OpenGL renderer…");
-            opengl = true;
-            args = game_args(&dir, &options, true)?;
-            child = spawn_game(&godot, &dir, &args, &envs)?;
-            tokio::time::sleep(Duration::from_secs(6)).await;
+    let args = game_args(&dir, &options)?;
+    let mut child = spawn_game(&godot, &dir, &args, &game_env(&envs))?;
+    let log_path = dir.join(LOG_FILE);
+    let mut renderer = String::new();
+    for _ in 0..90 {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let log = std::fs::read_to_string(&log_path).unwrap_or_default();
+        if log.contains("Unable to create DisplayServer") {
+            let _ = child.kill();
+            return Err(format!(
+                "Your graphics driver could not start the game (Vulkan, OpenGL and ANGLE all failed). Update your graphics driver and press Play again.\n{}",
+                tail(&log, 8)
+            ));
+        }
+        if let Some(line) = log.lines().find(|l| l.contains("Using Device")) {
+            renderer = line.split(" - ").next().unwrap_or("").trim().to_string();
+            break;
         }
         if let Ok(Some(status)) = child.try_wait() {
-            if !status.success() {
-                let log = std::fs::read_to_string(dir.join(LOG_FILE)).unwrap_or_default();
-                return Err(format!("The game stopped while starting. Last lines of the log:\n{}", tail(&log, 10)));
+            if status.success() {
+                break;
             }
+            return Err(format!("The game stopped while starting. Last lines of the log:\n{}", tail(&log, 10)));
         }
     }
 
@@ -530,7 +661,7 @@ async fn play_inner(app: &tauri::AppHandle, options: PlayGameOptions) -> Result<
     };
     Ok(format!(
         "OurGame is running{mode}{} (main @ {commit}). {update_note}",
-        if opengl { " with OpenGL" } else { "" }
+        if renderer.is_empty() { String::new() } else { format!(" ({renderer})") }
     ))
 }
 

@@ -100,6 +100,11 @@ fn auth_file_path() -> Result<PathBuf, String> {
     Ok(base.join("granite").join("github-auth.json"))
 }
 
+/// (login, token) of the GitHub account signed in to Granite, for non-interactive git calls (Play).
+pub(crate) fn stored_github_credentials() -> Option<(String, String)> {
+    load_stored_auth().ok().flatten().filter(|a| !a.token.trim().is_empty()).map(|a| (a.login, a.token))
+}
+
 fn load_stored_auth() -> Result<Option<StoredGithubAuth>, String> {
     let path = auth_file_path()?;
     if !path.is_file() {
